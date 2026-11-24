@@ -46,6 +46,7 @@ ObjectAutoProperty() => Object.Prototype.DefineProp('__Get', { Call: (this, Name
 ;{-----------------------------------------------
 ;
 guiSnips := Map(), SnipVisible := true, Extensions := Array(), CropSelecting := false
+MinResizeWidth := 68, MinResizeHeight := 38
 ;}
 
 ;; DEFAULT SETTING - VARIABLES
@@ -301,7 +302,7 @@ ShowSnipperHelp()
 	<p>The dimension label is normally shown when the selection is larger than 60 by 35 pixels. Holding <kbd>Shift</kbd> requests the label even for smaller selections.</p>
 
 	<a name='selection'></a><h2>Shift-drag and the selection options dialog</h2>
-	<p><b>Hold Shift as you release the initial left-drag</b> to enter advanced selection. You may then release Shift, drag an edge or corner to resize the selection, drag the center dimensions to move entire area, and press <kbd>Enter</kbd> to finish.</p>
+	<p><b>Hold Shift during the initial drag</b> to enter advanced selection. While Shift is held, the selection stays at least __MIN_RESIZE_WIDTH__ pixels wide by __MIN_RESIZE_HEIGHT__ pixels high. Release the mouse button to enter adjustment mode, then release Shift, drag an edge or corner to resize the selection, drag the center dimensions to move the entire area, and press <kbd>Enter</kbd> to finish. Cropping remains limited by its source.</p>
 	<p>While adjusting, <b>right-click directly on the width-by-height label</b> to open the selection options dialog. This is the creation-time context action; it is different from the context menu on an existing snip.</p>
 	<table>
 	<tr><th>Option</th><th>How to use it</th></tr>
@@ -342,10 +343,10 @@ ShowSnipperHelp()
 
 	<a name='crop'></a><h2>Cropping an existing snip</h2>
 	<ol>
-	<li>Right-click the source snip and choose <b>EDIT: Crop</b>. Its image must be at least 22 by 22 pixels.</li>
+	<li>Right-click the source snip and choose <b>EDIT: Crop</b>. Its image must be at least __MIN_RESIZE_WIDTH__ pixels wide by __MIN_RESIZE_HEIGHT__ pixels high.</li>
 	<li>The selection initially covers the source image, without its decorative border. Drag the selection edges or corners inward to choose the crop.</li>
 	<li>Use the width-by-height label's right-click options for exact dimensions or Lock Ratio if needed. The selection is constrained to the source image.</li>
-	<li>Press <kbd>Enter</kbd> to create the cropped snip, or <kbd>Esc</kbd> to cancel. A completed crop must be at least 22 pixels in each dimension.</li>
+	<li>Press <kbd>Enter</kbd> to create the cropped snip, or <kbd>Esc</kbd> to cancel. A completed crop must be at least __MIN_RESIZE_WIDTH__ pixels wide by __MIN_RESIZE_HEIGHT__ pixels high.</li>
 	</ol>
 	<p>The original snip stays unchanged and is held in place while cropping. Cropping creates another snip; it does not automatically copy to the clipboard or save a file.</p>
 
@@ -414,6 +415,8 @@ ShowSnipperHelp()
 	</body>
 	</html>
 	)"
+	HelpHtml := StrReplace(HelpHtml, '__MIN_RESIZE_WIDTH__', MinResizeWidth)
+	HelpHtml := StrReplace(HelpHtml, '__MIN_RESIZE_HEIGHT__', MinResizeHeight)
 	HelpGui := Gui('+AlwaysOnTop +Resize +MinSize800x400', 'Snipper - Help')
 	Try
 	{
@@ -1059,6 +1062,7 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 {
 	; Initialize
 	Static guiSSR, guiInfoDialog, DisplayWH := true, X, Y, W := 0, H := 0
+	; Keep a clear center drag zone between the 10-pixel resize borders.
 	If !IsSet(guiSSR)
 	{
 		Critical -1 ; disable message checks
@@ -1104,7 +1108,7 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 	{
 		; Drag Selection
 		CoordMode('Mouse', 'Screen')
-		Wprev := Hprev := 0
+		Wprev := Hprev := 0, AdvancedSelect := false
 		If guiSSR.CropBounds
 		{
 			X := CropBounds.X, Y := CropBounds.Y, W := CropBounds.W, H := CropBounds.H
@@ -1114,6 +1118,8 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 		}
 		Else
 		{
+			; Keep the resize frame hidden until the initial drag ends.
+			guiSSR.Opt('-Resize')
 			MouseGetPos(&sX, &sY)
 			guiSSR.Show('x' sX ' y' sY ' w10 h10')
 			Critical false
@@ -1121,7 +1127,15 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 			{
 				MouseGetPos(&eX, &eY)
 				W := Abs(sX - eX), H := Abs(sY - eY)
-				X := Min(sX, eX), Y := Min(sY, eY)
+				AdvancedSelect := AdvancedSelect or GetKeyState('Shift', 'P')
+				If AdvancedSelect
+				{
+					W := Max(W, MinResizeWidth), H := Max(H, MinResizeHeight)
+					X := MinMax(eX < sX ? sX - W : sX, 0, A_ScreenWidth - W)
+					Y := MinMax(eY < sY ? sY - H : sY, 0, A_ScreenHeight - H)
+				}
+				Else
+					X := Min(sX, eX), Y := Min(sY, eY)
 				If A_Index < 50
 					guiSSR.Background.Redraw()
 				guiSSR.Move(X, Y, W, H)
@@ -1131,10 +1145,10 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 		}
 
 		; Advanced Selection
-		If guiSSR.CropBounds or GetKeyState("Shift")
+		If guiSSR.CropBounds or AdvancedSelect
 		{
 			guiSSR.AdvanceSelectMode := true, guiSSR_Active := true
-			; ControlFocus(A_ScriptHwnd)
+			guiSSR.Opt('+Resize')
 			WinActivate('SnipperSelect')
 			WinActivate('ahk_id ' A_ScriptHwnd)
 			Loop
@@ -1164,10 +1178,10 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 				If guiSSR.CropBounds and GetKeyState('Enter', 'P') and WinActive('A') = A_ScriptHwnd
 				{
 					guiSSR.GetPos(, , &W, &H)
-					If W < 22 or H < 22
+					If W < MinResizeWidth or H < MinResizeHeight
 					{
 						KeyWait('Enter')
-						MsgBox('The crop must be at least 22 by 22 pixels.', 'Crop', 0x40000)
+						MsgBox('The crop must be at least ' MinResizeWidth ' by ' MinResizeHeight ' pixels.', 'Crop', 0x40000)
 						ControlFocus(A_ScriptHwnd)
 						Continue
 					}
@@ -1241,16 +1255,22 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 		{
 			guiSSR.GetPos(&X, &Y)
 			Bounds := guiSSR.CropBounds
+			MinWidth := Min(MinResizeWidth, Bounds.W), MinHeight := Min(MinResizeHeight, Bounds.H)
 			If !RegExMatch(Width, '^\d+$') or !RegExMatch(Height, '^\d+$')
-				or Width < 22 or Height < 22 or X + Width > Bounds.X + Bounds.W or Y + Height > Bounds.Y + Bounds.H
+				or Width < MinWidth or Height < MinHeight or X + Width > Bounds.X + Bounds.W or Y + Height > Bounds.Y + Bounds.H
 			{
-				MsgBox('Enter whole-number dimensions of at least 22 pixels`nthat fit within the snip of ' Bounds.W ' by ' Bounds.H '.', 'Crop', 0x40000)
+				MsgBox('Enter whole-number dimensions of at least ' MinWidth ' by ' MinHeight ' pixels`nthat fit within the snip of ' Bounds.W ' by ' Bounds.H '.', 'Crop', 0x40000)
 				Return false
 			}
 		}
 		Else If !Width or !Height
 		{
 			(!Width ? guiInfoDialog.EditW.Focus() : guiInfoDialog.EditH.Focus())
+			Return false
+		}
+		Else If Width < MinResizeWidth or Height < MinResizeHeight
+		{
+			MsgBox('Enter dimensions of at least ' MinResizeWidth ' by ' MinResizeHeight ' pixels.', 'Selection', 0x40000)
 			Return false
 		}
 		guiSSR.Move(X, Y, Width, Height)
@@ -1298,6 +1318,35 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 				Case 3, 6: NumPut('int', L + ((B - T) * guiSSR.AspectRatio), lParam, 8)			; T, B = adjust R
 				Case 4, 5: NumPut('int', B - ((R - L) / guiSSR.AspectRatio), lParam, 4)			; T,TR = adjust T
 			}
+		}
+		MinWidth := MinResizeWidth, MinHeight := MinResizeHeight
+		If guiSSR.CropBounds
+		{
+			Bounds := guiSSR.CropBounds
+			MinWidth := Min(MinWidth, Bounds.W), MinHeight := Min(MinHeight, Bounds.H)
+		}
+		L := NumGet(lParam, 0, 'Int'), T := NumGet(lParam, 4, 'Int')
+		R := NumGet(lParam, 8, 'Int'), B := NumGet(lParam, 12, 'Int')
+		Width := R - L, Height := B - T
+		If guiSSR.AspectRatio
+		{
+			MinWidth := Max(MinWidth, MinHeight * guiSSR.AspectRatio)
+			MinHeight := MinWidth / guiSSR.AspectRatio
+		}
+		If Width < MinWidth or Height < MinHeight
+		{
+			LeftEdge := wParam = 1 or wParam = 4 or wParam = 7
+			TopEdge := wParam = 3 or wParam = 4 or wParam = 5
+			AnchorX := LeftEdge ? R : L, AnchorY := TopEdge ? B : T
+			If guiSSR.AspectRatio
+				Width := Max(Width, MinWidth), Height := Width / guiSSR.AspectRatio
+			Else
+				Width := Max(Width, MinWidth), Height := Max(Height, MinHeight)
+			L := LeftEdge ? AnchorX - Width : AnchorX
+			R := LeftEdge ? AnchorX : AnchorX + Width
+			T := TopEdge ? AnchorY - Height : AnchorY
+			B := TopEdge ? AnchorY : AnchorY + Height
+			NumPut('int', L, 'int', T, 'int', R, 'int', B, lParam)
 		}
 		If guiSSR.CropBounds
 		{
@@ -1501,9 +1550,9 @@ CropSnip(Hwnd)
 	{
 		If !guiSnips.Has(Hwnd)
 			Throw Error('The selected snip is no longer available.')
-		If guiSnips[Hwnd].Area.W < 22 or guiSnips[Hwnd].Area.H < 22
+		If guiSnips[Hwnd].Area.W < MinResizeWidth or guiSnips[Hwnd].Area.H < MinResizeHeight
 		{
-			MsgBox('Crop requires a snip of at least 22 by 22 pixels.', 'Crop', 0x40000)
+			MsgBox('Crop requires a snip of at least ' MinResizeWidth ' pixels wide by ' MinResizeHeight ' pixels high.', 'Crop', 0x40000)
 			Return
 		}
 		OnMessage(0x46, CropSource_WindowPosChanging)
