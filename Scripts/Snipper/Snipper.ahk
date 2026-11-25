@@ -7,7 +7,9 @@
 ; Version: 2026 11 16 - Mcode and other speed optimizations
 ; Version: 2026 11 16 - Added F1 help for snip windows.
 ; Version: 2026 11 23 - Cascade display order and focus
-; Version: 2026 11 24 - Minimum advanced selection dimensions
+; Version: 2026 11 24 - Minimum Advanced Selection dimensions
+; Version: 2026 11 25 - Directional keys for precision Advanced Selection
+; Version: 2026 11 25 - Refactored to improve baseline handling for crop geometry functions and clipboard operations
 ;
 ; #Requires AutoHotkey v2
 ;
@@ -48,7 +50,7 @@ ObjectAutoProperty() => Object.Prototype.DefineProp('__Get', { Call: (this, Name
 ;{-----------------------------------------------
 ;
 guiSnips := Map(), SnipVisible := true, Extensions := Array(), CropSelecting := false
-CropWheelAction := false, CropSelectionHwnd := 0
+CropWheelAction := false, CropSelectionHwnd := 0, SelectionKeyAction := false
 MinResizeWidth := 68, MinResizeHeight := 38
 ;}
 
@@ -178,20 +180,12 @@ SetSnipsVisible(Visible)
 
 ^PrintScreen:: ;	<-- Cascade All Snips
 {
-	Global AutoPositionMethod
-	AutoPositionMethod := 'Cascade'
-	For Hwnd, guiSnip in guiSnips
-		guiSnip.Auto_Position := true
-	RepositionFlaggedSnips()
+	PositionSnips('Cascade')
 }
 
 !PrintScreen:: ;	<-- Tile All Snips
 {
-	Global AutoPositionMethod
-	AutoPositionMethod := 'Tile'
-	For Hwnd, guiSnip in guiSnips
-		guiSnip.Auto_Position := true
-	RepositionFlaggedSnips()
+	PositionSnips('Tile')
 }
 
 ~RButton::	;	<-- @@ Click for Context Menu
@@ -212,24 +206,41 @@ SetSnipsVisible(Visible)
 }
 
 #HotIf WinActive('SnipperWindow ahk_class AutoHotkeyGUI') and !CropSelecting
-
 Esc:: CloseSnip()	;	<-- @@ Close Active Snip
 F1:: ShowSnipperHelp()	;	<-- @@ Snipper Help
-
 #HotIf
 
-#HotIf CropWheelActive()
-WheelUp:: CropWheelAction(1)		;	<-- [Crop selection @@ ]Zoom in
-WheelDown:: CropWheelAction(-1)	;	<-- [Crop selection @@ ]Zoom out
+#HotIf CropSelecting and CropWheelAction and (MouseGetPos(, , &MouseHwnd), MouseHwnd = CropSelectionHwnd)
+WheelUp:: CropWheelAction(1)		;	<-- Crop selection @@ Zoom in
+WheelDown:: CropWheelAction(-1)		;	<-- Crop selection @@ Zoom out
 #HotIf
 
-CropWheelActive()
-{
-	If !CropSelecting or !CropWheelAction
-		Return false
-	MouseGetPos(, , &Hwnd)
-	Return Hwnd = CropSelectionHwnd
-}
+#HotIf SelectionKeyAction and WinActive('ahk_id ' A_ScriptHwnd)
+!Up:: SelectionKeyAction('Up', 'BottomRight', 1)			;	<-- Selection @@ Resize bottom edge up 1 px
+!Down:: SelectionKeyAction('Down', 'BottomRight', 1)		;	<-- Selection @@ Resize bottom edge down 1 px
+!Left:: SelectionKeyAction('Left', 'BottomRight', 1)		;	<-- Selection @@ Resize right edge left 1 px
+!Right:: SelectionKeyAction('Right', 'BottomRight', 1)		;	<-- Selection @@ Resize right edge right 1 px
++!Up:: SelectionKeyAction('Up', 'BottomRight', 5)			;	<-- Selection @@ Resize bottom edge up 5 px
++!Down:: SelectionKeyAction('Down', 'BottomRight', 5)		;	<-- Selection @@ Resize bottom edge down 5 px
++!Left:: SelectionKeyAction('Left', 'BottomRight', 5)		;	<-- Selection @@ Resize right edge left 5 px
++!Right:: SelectionKeyAction('Right', 'BottomRight', 5)		;	<-- Selection @@ Resize right edge right 5 px
+^Up:: SelectionKeyAction('Up', 'TopLeft', 1)				;	<-- Selection @@ Resize top edge up 1 px
+^Down:: SelectionKeyAction('Down', 'TopLeft', 1)			;	<-- Selection @@ Resize top edge down 1 px
+^Left:: SelectionKeyAction('Left', 'TopLeft', 1)			;	<-- Selection @@ Resize left edge left 1 px
+^Right:: SelectionKeyAction('Right', 'TopLeft', 1)			;	<-- Selection @@ Resize left edge right 1 px
++^Up:: SelectionKeyAction('Up', 'TopLeft', 5)				;	<-- Selection @@ Resize top edge up 5 px
++^Down:: SelectionKeyAction('Down', 'TopLeft', 5)			;	<-- Selection @@ Resize top edge down 5 px
++^Left:: SelectionKeyAction('Left', 'TopLeft', 5)			;	<-- Selection @@ Resize left edge left 5 px
++^Right:: SelectionKeyAction('Right', 'TopLeft', 5)			;	<-- Selection @@ Resize left edge right 5 px
+Up:: SelectionKeyAction('Up', 'Move', 1)					;	<-- Selection @@ Move up 1 px
+Down:: SelectionKeyAction('Down', 'Move', 1)				;	<-- Selection @@ Move down 1 px
+Left:: SelectionKeyAction('Left', 'Move', 1)				;	<-- Selection @@ Move left 1 px
+Right:: SelectionKeyAction('Right', 'Move', 1)				;	<-- Selection @@ Move right 1 px
++Up:: SelectionKeyAction('Up', 'Move', 5)					;	<-- Selection @@ Move up 5 px
++Down:: SelectionKeyAction('Down', 'Move', 5)				;	<-- Selection @@ Move down 5 px
++Left:: SelectionKeyAction('Left', 'Move', 5)				;	<-- Selection @@ Move left 5 px
++Right:: SelectionKeyAction('Right', 'Move', 5)				;	<-- Selection @@ Move right 5 px
+#HotIf
 
 ;}
 
@@ -313,6 +324,7 @@ ShowSnipperHelp()
 	<tr><td class='f'>Right-click a snip</td><td>Open that snip's context menu.</td></tr>
 	<tr><td class='f'><kbd>F1</kbd> / <kbd>Esc</kbd> on a snip</td><td>Open this help / close the focused snip. These shortcuts are disabled during crop selection.</td></tr>
 	<tr><td class='f'><kbd>Enter</kbd> in advanced selection</td><td>Finish adjusting the selection and capture it. Return focus to the selection if needed.</td></tr>
+	<tr><td class='f'>Arrows / <kbd>Ctrl</kbd>+arrows / <kbd>Alt</kbd>+arrows</td><td>Move the selection / resize its top-left edge / resize its bottom-right edge. Hold Shift for 5 pixels instead of 1. Works in advanced and crop selection, including magnification; increments are captured pixels.</td></tr>
 	<tr><td class='f'><kbd>Esc</kbd> in crop selection</td><td>Cancel cropping; keep the original snip.</td></tr>
 	<tr><td class='f'><kbd>Shift</kbd> when choosing an output command</td><td>Temporarily invert its saved border-inclusion preference; does not change the saved setting.</td></tr>
 	</table>
@@ -381,6 +393,7 @@ ShowSnipperHelp()
 	<li>Left-dragging a snip first removes its membership. With <code>AutoPositionDrag := true</code>, dropping its relevant corner at or beyond <b>both</b> configured corner thresholds adds it back.  Basically a snip can be snapped to the configured corner to add it's flag for auto positioning.</li>
 	<li>With the shipped defaults, the target is the primary screen's <b>top-right</b> corner, inset 50 pixels: move the snip's right edge to that threshold or farther right, and its top edge to the threshold or higher.</li>
 	<li>Hidden snips do not consume layout space and are not moved by layout. Their membership is retained; showing all snips brings flagged ones back into the layout.</li>
+	<li>Closing a group member rearranges the remaining visible members. Closing a snip outside the group leaves the layout unchanged.</li>
 	</ul>
 	<h3>Cascade</h3>
 	<p>Visible members are ordered by their largest single dimension, <code>Max(width, height)</code>, descending. Larger-dimension snips are placed first, behind later snips, and successive windows are offset by the configured X and Y steps. Equal-size ties keep their existing order.</p>
@@ -401,9 +414,10 @@ ShowSnipperHelp()
 
 	<a name='files'></a><h2>Copying and saving images</h2>
 	<p>Clipboard capture gestures and COPY replace the clipboard image; they do not paste it automatically. Use the destination application's Paste command afterward. Output without borders uses the snip's stored image; bordered output includes the decorative window frame.</p>
+	<p>Clipboard failures display an error. If another application is using the clipboard, release it and retry. Copying an existing snip leaves its image intact.</p>
 	<p>SAVE creates the output folder if needed. Automatic filenames contain a timestamp and pixel dimensions, for example <code>2026_11_16 @ 19_30_45 (640x480).PNG</code>. Including borders adds 6 pixels to both dimensions.</p>
 	<div class='warn'>Snips are not automatically saved to disk or restored after the script exits or reloads. Save important images first. Automatic filenames have one-second precision; saving matching dimensions repeatedly within one second can reuse the same filename.</div>
-	<p>With the global visibility state set to hidden, capture gestures that create windows create hidden snips as well. Use Show All or Shift+PrintScreen to reveal them.</p>
+	<p>New snips are always shown and activated, even when existing snips are hidden. Creating a snip does not change the global visibility state; use Show All to reveal the existing hidden snips.</p>
 
 	<a name='defaults'></a><h2>Default setting variables</h2>
 	<p>Edit the <b>DEFAULT SETTING - VARIABLES</b> section near the top of the script, then restart or reload it to apply changes. Save needed snips before restarting. The values below are the shipped defaults, not a live settings display.</p>
@@ -483,22 +497,45 @@ ShowSnipperHelp()
 }
 ;}
 ;{ Tile and Cascade Snips Functions 
-CascadeFlaggedSnips(KeepActive := 0)
+PositionSnips(Method, Snip?)
 {
-	; Collect all snips that are flagged for auto-positioning and are visible, then sort them by largest dimension for cascading.
-	; This For loop could be removed with slight modifications and snips will order naturally by their insertion order, but sorting by largest dimension tends to make cascading more visually organized.
+	Global AutoPositionMethod
+	If IsSet(Snip)
+	{
+		If Snip.Auto_Position and AutoPositionMethod = Method
+			Snip.Auto_Position := false
+		Else
+			AutoPositionMethod := Method, Snip.Auto_Position := true
+	}
+	Else
+	{
+		AutoPositionMethod := Method
+		For Hwnd, guiSnip in guiSnips
+			guiSnip.Auto_Position := true
+	}
+	RepositionFlaggedSnips()
+}
+
+CollectFlaggedSnips(Method)
+{
 	Snips := []
 	For Hwnd, guiSnip in guiSnips
 	{
 		If !guiSnip.HasProp('Auto_Position') or !guiSnip.Auto_Position or !DllCall('IsWindowVisible', 'ptr', Hwnd)
 			Continue
 		guiSnip.GuiObj.GetPos(, , &W, &H)
-		Snip := { Hwnd: Hwnd, W: W, H: H, Order: Max(W, H) } ; Order by largest dimension for cascading (W * H could also be used for area)
+		Snip := { Hwnd: Hwnd, W: W, H: H, Order: Method = 'Cascade' ? Max(W, H) : H }
 		InsertAt := 1
 		While InsertAt <= Snips.Length and Snips[InsertAt].Order >= Snip.Order
 			InsertAt++
 		Snips.InsertAt(InsertAt, Snip)
 	}
+	Return Snips
+}
+
+CascadeFlaggedSnips(KeepActive := 0)
+{
+	Snips := CollectFlaggedSnips('Cascade')
 	Cascade_X := Position_X_Offset, Cascade_Y := Position_Y_Offset
 	Moves := []
 	For Snip in Snips
@@ -514,18 +551,7 @@ CascadeFlaggedSnips(KeepActive := 0)
 
 TileFlaggedSnips(KeepActive := 0)
 {
-	Snips := []
-	For Hwnd, guiSnip in guiSnips
-	{
-		If !guiSnip.HasProp('Auto_Position') or !guiSnip.Auto_Position or !DllCall('IsWindowVisible', 'ptr', Hwnd)
-			Continue
-		guiSnip.GuiObj.GetPos(, , &W, &H)
-		Snip := { Hwnd: Hwnd, W: W, H: H }
-		InsertAt := 1
-		While InsertAt <= Snips.Length and Snips[InsertAt].H >= H
-			InsertAt++
-		Snips.InsertAt(InsertAt, Snip)
-	}
+	Snips := CollectFlaggedSnips('Tile')
 	If !Snips.Length
 	{
 		If KeepActive
@@ -956,7 +982,6 @@ PackSnipsMaxRects_AHK(Snips, BinWidth, BinHeight)
 ;{ ContextSnipMenu_Handler
 ContextSnipMenu_Handler(ItemName, ItemPos, MyMenu)
 {
-	Global AutoPositionMethod
 	(GetKeyState('Shift', 'p') ? Inverse := true : Inverse := false)
 	CurrentHwnd := ContextSnipMenu.Parent.Hwnd
 
@@ -971,31 +996,14 @@ ContextSnipMenu_Handler(ItemName, ItemPos, MyMenu)
 		Case 4: guiSnips[CurrentHwnd].GuiObj.Hide(), RepositionFlaggedSnips()																					; View: Hide
 		Case 5: SetSnipsVisible(false)																															; View: Hide All
 		Case 6: SetSnipsVisible(true)																															; View: Show All
-		Case 8: PositionCascade(guiSnips[CurrentHwnd]) 																											; Position: Cascade
-		Case 9: PositionTile(guiSnips[CurrentHwnd]) 																											; Position: Tile
+		Case 8: PositionSnips('Cascade', guiSnips[CurrentHwnd]) 																									; Position: Cascade
+		Case 9: PositionSnips('Tile', guiSnips[CurrentHwnd]) 																										; Position: Tile
 		Case 11: CropSnip(CurrentHwnd)																															; Edit: Crop
 		Case 13: Snip2Clipboard(Borders := Inverse ^ guiSettings.Check.13.Value)																				; Copy: Clipboard
 		Case 15: Snip2File(Borders := Inverse ^ guiSettings.Check.15.Value, Settings_SavePath_Image, , Settings_SavePath_Image_Ext, , Settings_Image_Quality)	; Save: File
 		Case ContextSnipMenuData.Length: CloseSnip() 																											; Close
 	}
 
-	; Context Menu - Position Selection
-	PositionCascade(guiSnip)
-	{
-		If guiSnip.Auto_Position and AutoPositionMethod = 'Cascade'
-			guiSnip.Auto_Position := false
-		Else
-			AutoPositionMethod := 'Cascade', guiSnip.Auto_Position := true
-		RepositionFlaggedSnips()
-	}
-	PositionTile(guiSnip)
-	{
-		If guiSnip.Auto_Position and AutoPositionMethod = 'Tile'
-			guiSnip.Auto_Position := false
-		Else
-			AutoPositionMethod := 'Tile', guiSnip.Auto_Position := true
-		RepositionFlaggedSnips()
-	}
 }
 
 UpdateContextMenuCheckmarks(Hwnd)
@@ -1070,7 +1078,7 @@ CloseSnip(Hwnd?)
 		If SelectionHwnd and DllCall('GetWindow', 'ptr', SelectionHwnd, 'uint', 4, 'ptr') = Hwnd
 			GuiFromHwnd(SelectionHwnd).Opt('-Owner')
 	}
-	If guiSnips[Hwnd].Auto_Position := true
+	If guiSnips[Hwnd].Auto_Position
 		guiSnips[Hwnd].Auto_Position := false, RepositionFlaggedSnips()
 	guiSnips[Hwnd].GuiObj.Destroy()
 	guiSnips.Delete(Hwnd)
@@ -1082,10 +1090,10 @@ CloseSnip(Hwnd?)
 ;; CLASSES & FUNCTIONS
 ;{-----------------------------------------------
 ;
-;{ SelectScreenRegion
+;{ SelectScreenRegion-
 SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent := 80, CropBounds?, OwnerHwnd?)
 {
-	Global CropWheelAction, CropSelectionHwnd
+	Global CropWheelAction, CropSelectionHwnd, SelectionKeyAction
 	; Initialize
 	Static guiSSR, guiInfoDialog, DisplayWH := true, X, Y, W := 0, H := 0
 	; Keep a clear center drag zone between the 10-pixel resize borders.
@@ -1199,6 +1207,7 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 			guiSSR.Opt('+Resize')
 			WinActivate('SnipperSelect')
 			WinActivate('ahk_id ' A_ScriptHwnd)
+			SelectionKeyAction := SelectionKey
 			Loop
 			{
 				If CropPreviewError
@@ -1237,6 +1246,7 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 	}
 	Finally
 	{
+		SelectionKeyAction := false
 		guiSSR.OnEvent('Size', guiSSR_Size, 0)
 		CropWheelAction := false, CropSelectionHwnd := 0
 		If CropTimerStarted
@@ -1244,12 +1254,7 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 		If IsSet(CropBounds)
 		{
 			guiSSR.Hide()
-			guiSSR.Preview.Visible := false
-			guiSSR.Background.Visible := true
-			guiSSR.Opt('-E0x02000000')
-			WinSetTransColor(1, guiSSR)
-			If InStr(A_OSVersion, '6.1')
-				WinSetTransparent(Transparent, guiSSR)
+			SetCropPreviewVisible(false)
 		}
 		OldBitmap := SendMessage(0x172, 0, 0, guiSSR.Preview)
 		If OldBitmap
@@ -1257,6 +1262,74 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 		guiSSR.CropBounds := false
 		If IsSet(OwnerHwnd)
 			guiSSR.Opt('-Owner')
+	}
+
+	SelectionKey(Direction, Mode, Step)
+	{
+		Critical 'On'
+		guiSSR.GetPos(&FrameX, &FrameY, &FrameW, &FrameH)
+		Bounds := guiSSR.CropBounds, Zoom := guiSSR.CropZoom
+		Area := Bounds ? CropSelectionArea(Bounds, FrameX, FrameY, FrameW, FrameH, Zoom, guiSSR.PreviewBorder)
+			: { X: FrameX, Y: FrameY, W: FrameW, H: FrameH }
+		Horizontal := Direction = 'Left' or Direction = 'Right'
+		Delta := Direction = 'Left' or Direction = 'Up' ? -Step : Step
+		If Mode = 'Move'
+		{
+			If Horizontal
+				FrameX += Delta
+			Else
+				FrameY += Delta
+			If Bounds
+				CropFramePosition(Bounds, &FrameX, &FrameY, FrameW, FrameH, Zoom, guiSSR.PreviewBorder)
+			guiSSR.Move(FrameX, FrameY, FrameW, FrameH)
+			Return
+		}
+
+		MinW := Bounds ? Min(MinResizeWidth, Bounds.W) : MinResizeWidth
+		MinH := Bounds ? Min(MinResizeHeight, Bounds.H) : MinResizeHeight
+		MaxW := Bounds ? Bounds.W : 0x7FFFFFFF
+		MaxH := Bounds ? Bounds.H : 0x7FFFFFFF
+		; Try smaller increments at a limit, just as dragging stops at the limit.
+		Loop Step
+		{
+			Change := (Mode = 'TopLeft' ? -1 : 1) * (Delta < 0 ? -1 : 1) * (Step - A_Index + 1)
+			Target := (Horizontal ? Area.W : Area.H) + Change
+			If Target < 1
+				Continue
+			NewW := FrameW, NewH := FrameH
+			If Horizontal
+			{
+				NewW := MinMax(CropFrameDimension(Target, Zoom, Bounds ? guiSSR.PreviewBorder : 0), MinW, MaxW)
+				If guiSSR.AspectRatio
+					NewH := Round(NewW / guiSSR.AspectRatio)
+			}
+			Else
+			{
+				NewH := MinMax(CropFrameDimension(Target, Zoom, Bounds ? guiSSR.PreviewBorder : 0), MinH, MaxH)
+				If guiSSR.AspectRatio
+					NewW := Round(NewH * guiSSR.AspectRatio)
+			}
+			If NewW < MinW or NewH < MinH or NewW > MaxW or NewH > MaxH
+				Continue
+			If Bounds
+			{
+				Geometry := CropFrameGeometry(Bounds, NewW, NewH, Zoom, guiSSR.PreviewBorder)
+				NewAreaW := Geometry.W, NewAreaH := Geometry.H
+			}
+			Else
+				NewAreaW := NewW, NewAreaH := NewH
+			If (Horizontal ? NewAreaW : NewAreaH) != Target
+				Continue
+			AreaX := Mode = 'TopLeft' ? Area.X + Area.W - NewAreaW : Area.X
+			AreaY := Mode = 'TopLeft' ? Area.Y + Area.H - NewAreaH : Area.Y
+			If Bounds and (AreaX < Bounds.X or AreaY < Bounds.Y or AreaX + NewAreaW > Bounds.X + Bounds.W or AreaY + NewAreaH > Bounds.Y + Bounds.H)
+				Continue
+			; Crop frames are centered around their source-pixel selection.
+			NewX := Bounds ? AreaX - Geometry.OffsetX : AreaX
+			NewY := Bounds ? AreaY - Geometry.OffsetY : AreaY
+			guiSSR.Move(NewX, NewY, NewW, NewH)
+			Return
+		}
 	}
 
 	Display_WH(MarkAspectRatio := true)
@@ -1318,9 +1391,10 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 			guiSSR.GetPos(&X, &Y)
 			Bounds := guiSSR.CropBounds
 			Zoom := guiSSR.CropZoom
-			Inset := Zoom > 1 ? 2 * guiSSR.PreviewBorder : 0
-			MinWidth := Max(1, Round((MinResizeWidth - Inset) / Zoom)), MinHeight := Max(1, Round((MinResizeHeight - Inset) / Zoom))
-			MaxWidth := Max(1, Round((Bounds.W - Inset) / Zoom)), MaxHeight := Max(1, Round((Bounds.H - Inset) / Zoom))
+			Minimum := CropFrameGeometry(Bounds, MinResizeWidth, MinResizeHeight, Zoom, guiSSR.PreviewBorder)
+			Maximum := CropFrameGeometry(Bounds, Bounds.W, Bounds.H, Zoom, guiSSR.PreviewBorder)
+			MinWidth := Minimum.W, MinHeight := Minimum.H
+			MaxWidth := Maximum.W, MaxHeight := Maximum.H
 			If !RegExMatch(Width, '^\d+$') or !RegExMatch(Height, '^\d+$')
 				or Width < MinWidth or Height < MinHeight or Width > MaxWidth or Height > MaxHeight
 			{
@@ -1328,8 +1402,8 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 					' pixels wide and ' MinHeight ' to ' MaxHeight ' pixels high.`nChange the zoom to enter other sizes.', 'Crop', 0x40000)
 				Return false
 			}
-			Width := Min(Bounds.W, Max(MinResizeWidth, Round(Width * Zoom) + Inset))
-			Height := Min(Bounds.H, Max(MinResizeHeight, Round(Height * Zoom) + Inset))
+			Width := Min(Bounds.W, Max(MinResizeWidth, CropFrameDimension(Width, Zoom, guiSSR.PreviewBorder)))
+			Height := Min(Bounds.H, Max(MinResizeHeight, CropFrameDimension(Height, Zoom, guiSSR.PreviewBorder)))
 			CropFramePosition(Bounds, &X, &Y, Width, Height, Zoom, guiSSR.PreviewBorder)
 		}
 		Else If !Width or !Height
@@ -1402,18 +1476,7 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 		If guiSSR.CropZoom = 1
 		{
 			If PreviewVisible
-			{
-				guiSSR.Preview.Visible := false
-				guiSSR.Background.Visible := true
-				guiSSR.Opt('-E0x02000000')
-				WinSetTransColor(1, guiSSR)
-				If InStr(A_OSVersion, '6.1')
-					WinSetTransparent(Transparent, guiSSR)
-				; Restore the normal selection frame suppressed while magnified.
-				DllCall('RedrawWindow', 'ptr', guiSSR.Hwnd, 'ptr', 0, 'ptr', 0, 'uint', 0x0181)
-				SendMessage(0x86, WinActive('A') = guiSSR.Hwnd, 0, guiSSR)
-				PreviewVisible := false, PreviewFrame := ''
-			}
+				SetCropPreviewVisible(false)
 			Return
 		}
 		guiSSR.GetPos(&FrameX, &FrameY, &FrameW, &FrameH)
@@ -1436,12 +1499,11 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 			OldSource := GDIp.SelectObject(SourceDC, SourceBitmap), OldDest := GDIp.SelectObject(DestDC, Bitmap)
 			If !OldSource or !OldDest or OldSource = -1 or OldDest = -1
 				Throw Error('Could not select the crop preview bitmap.')
-			If !DllCall('gdi32\SetStretchBltMode', 'ptr', DestDC, 'int', 3)
+			If !GDIp.SetStretchBltMode(DestDC, 3)
 				Throw Error('Could not set the crop preview scaling mode.')
 			; Stretch the source area into the space inside the border, so every visible pixel is captured.
-			If !DllCall('gdi32\StretchBlt', 'ptr', DestDC, 'int', Border, 'int', Border, 'int', FrameW - 2 * Border, 'int', FrameH - 2 * Border
-				, 'ptr', SourceDC, 'int', Area.X - CropBounds.X, 'int', Area.Y - CropBounds.Y
-				, 'int', Area.W, 'int', Area.H, 'uint', 0x00CC0020)
+			If !GDIp.StretchBlt(DestDC, Border, Border, FrameW - 2 * Border, FrameH - 2 * Border
+				, SourceDC, Area.X - CropBounds.X, Area.Y - CropBounds.Y, Area.W, Area.H)
 				Throw Error('Could not draw the crop preview.')
 			DrawCropPreviewBorder(DestDC, FrameW, FrameH, CropBorderColorOut, CropBorderColorIn, CropBorderSizeOut, CropBorderSizeIn)
 			GDIp.SelectObject(DestDC, OldDest), OldDest := 0
@@ -1452,15 +1514,7 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 			If OldBitmap
 				GDIp.DeleteObject(OldBitmap)
 			If !PreviewVisible
-			{
-				guiSSR.Background.Visible := false
-				WinSetTransColor('Off', guiSSR)
-				guiSSR.Opt('+E0x02000000')
-				guiSSR.Preview.Visible := true
-				If !DllCall('SetWindowPos', 'ptr', guiSSR.InfoWH.Hwnd, 'ptr', 0, 'int', 0, 'int', 0, 'int', 0, 'int', 0, 'uint', 0x13)
-					Throw OSError()
-				PreviewVisible := true
-			}
+				SetCropPreviewVisible(true)
 			PreviewFrame := Frame
 		}
 		Finally
@@ -1476,6 +1530,33 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 			If DestDC
 				GDIp.DeleteDC(DestDC)
 		}
+	}
+
+	SetCropPreviewVisible(Visible)
+	{
+		If Visible
+		{
+			guiSSR.Background.Visible := false
+			WinSetTransColor('Off', guiSSR)
+			guiSSR.Opt('+E0x02000000')
+			guiSSR.Preview.Visible := true
+			If !DllCall('SetWindowPos', 'ptr', guiSSR.InfoWH.Hwnd, 'ptr', 0, 'int', 0, 'int', 0, 'int', 0, 'int', 0, 'uint', 0x13)
+				Throw OSError()
+		}
+		Else
+		{
+			guiSSR.Preview.Visible := false
+			guiSSR.Background.Visible := true
+			guiSSR.Opt('-E0x02000000')
+			WinSetTransColor(1, guiSSR)
+			If InStr(A_OSVersion, '6.1')
+				WinSetTransparent(Transparent, guiSSR)
+			; Restore the normal selection frame suppressed while magnified.
+			DllCall('RedrawWindow', 'ptr', guiSSR.Hwnd, 'ptr', 0, 'ptr', 0, 'uint', 0x0181)
+			SendMessage(0x86, WinActive('A') = guiSSR.Hwnd, 0, guiSSR)
+			PreviewFrame := ''
+		}
+		PreviewVisible := Visible
 	}
 
 	guiSSR_Size(guiSSR, WindowMinMax, Width, Height)
@@ -1700,7 +1781,7 @@ DrawCropPreviewBorder(DC, Width, Height, BorderColorOut := 'Black', BorderColorI
 		Throw ValueError('Crop border sizes must be whole numbers where 2 * BorderSizeOut + BorderSizeIn is at most 10.')
 	ColorOut := ResolveColor(BorderColorOut, 'Black'), ColorIn := ResolveColor(BorderColorIn, 'White')
 	; DC_BRUSH draws with the color set by SetDCBrushColor, so no brushes need creating or deleting.
-	If !DcBrush := DllCall('gdi32\GetStockObject', 'int', 18, 'ptr')
+	If !DcBrush := GDIp.GetStockObject(18)
 		Throw Error('Could not obtain the brush for the crop selection border.')
 
 	BorderSize := 2 * BorderSizeOut + BorderSizeIn
@@ -1710,7 +1791,7 @@ DrawCropPreviewBorder(DC, Width, Height, BorderColorOut := 'Black', BorderColorI
 		Inset := A_Index - 1
 		SetBrushColor(Inset >= BorderSizeOut and Inset < BorderSizeOut + BorderSizeIn ? ColorIn : ColorOut)
 		NumPut('int', Inset, 'int', Inset, 'int', Width - Inset, 'int', Height - Inset, Rect)
-		If !DllCall('user32\FrameRect', 'ptr', DC, 'ptr', Rect, 'ptr', DcBrush)
+		If !GDIp.FrameRect(DC, Rect, DcBrush)
 			Throw Error('Could not draw the crop selection border.')
 	}
 	; Center the handles in the border so they never cover the preview area.
@@ -1722,13 +1803,13 @@ DrawCropPreviewBorder(DC, Width, Height, BorderColorOut := 'Black', BorderColorI
 				Continue
 			SetBrushColor(ColorOut)
 			NumPut('int', Left, 'int', Top, 'int', Left + HandleSize, 'int', Top + HandleSize, Rect)
-			If !DllCall('user32\FillRect', 'ptr', DC, 'ptr', Rect, 'ptr', DcBrush)
+			If !GDIp.FillRect(DC, Rect, DcBrush)
 				Throw Error('Could not draw the crop resize handles.')
 			If HandleSize < 3
 				Continue
 			SetBrushColor(ColorIn)
 			NumPut('int', Left + 1, 'int', Top + 1, 'int', Left + HandleSize - 1, 'int', Top + HandleSize - 1, Rect)
-			If !DllCall('user32\FillRect', 'ptr', DC, 'ptr', Rect, 'ptr', DcBrush)
+			If !GDIp.FillRect(DC, Rect, DcBrush)
 				Throw Error('Could not draw the crop resize handles.')
 		}
 
@@ -1746,30 +1827,38 @@ DrawCropPreviewBorder(DC, Width, Height, BorderColorOut := 'Black', BorderColorI
 
 	SetBrushColor(BGR)
 	{
-		If DllCall('gdi32\SetDCBrushColor', 'ptr', DC, 'uint', BGR, 'uint') = 0xFFFFFFFF
+		If GDIp.SetDCBrushColor(DC, BGR) = 0xFFFFFFFF
 			Throw Error('Could not set the crop selection border color.')
 	}
 }
 
 ; At zoom levels above 1, Border pixels on each side of the frame hold the magnified-preview border, not source pixels.
-CropSelectionArea(Bounds, X, Y, W, H, Zoom, Border := 0)
+CropFrameDimension(Pixels, Zoom, Border := 0)
+{
+	Return Round(Pixels * Zoom) + (Zoom > 1 ? 2 * Border : 0)
+}
+
+CropFrameGeometry(Bounds, W, H, Zoom, Border := 0)
 {
 	Inset := Zoom > 1 ? 2 * Border : 0
 	Width := Min(Bounds.W, Max(1, Round((W - Inset) / Zoom)))
 	Height := Min(Bounds.H, Max(1, Round((H - Inset) / Zoom)))
-	Left := MinMax(X + Floor((W - Width) / 2), Bounds.X, Bounds.X + Bounds.W - Width)
-	Top := MinMax(Y + Floor((H - Height) / 2), Bounds.Y, Bounds.Y + Bounds.H - Height)
-	Return { X: Left, Y: Top, W: Width, H: Height, X2: Left + Width, Y2: Top + Height }
+	Return { W: Width, H: Height, OffsetX: Floor((W - Width) / 2), OffsetY: Floor((H - Height) / 2) }
+}
+
+CropSelectionArea(Bounds, X, Y, W, H, Zoom, Border := 0)
+{
+	Geometry := CropFrameGeometry(Bounds, W, H, Zoom, Border)
+	Left := MinMax(X + Geometry.OffsetX, Bounds.X, Bounds.X + Bounds.W - Geometry.W)
+	Top := MinMax(Y + Geometry.OffsetY, Bounds.Y, Bounds.Y + Bounds.H - Geometry.H)
+	Return { X: Left, Y: Top, W: Geometry.W, H: Geometry.H, X2: Left + Geometry.W, Y2: Top + Geometry.H }
 }
 
 CropFramePosition(Bounds, &X, &Y, W, H, Zoom, Border := 0)
 {
-	Inset := Zoom > 1 ? 2 * Border : 0
-	Width := Min(Bounds.W, Max(1, Round((W - Inset) / Zoom)))
-	Height := Min(Bounds.H, Max(1, Round((H - Inset) / Zoom)))
-	OffsetX := Floor((W - Width) / 2), OffsetY := Floor((H - Height) / 2)
-	X := MinMax(X, Bounds.X - OffsetX, Bounds.X + Bounds.W - Width - OffsetX)
-	Y := MinMax(Y, Bounds.Y - OffsetY, Bounds.Y + Bounds.H - Height - OffsetY)
+	Geometry := CropFrameGeometry(Bounds, W, H, Zoom, Border)
+	X := MinMax(X, Bounds.X - Geometry.OffsetX, Bounds.X + Bounds.W - Geometry.W - Geometry.OffsetX)
+	Y := MinMax(Y, Bounds.Y - Geometry.OffsetY, Bounds.Y + Bounds.H - Geometry.H - Geometry.OffsetY)
 }
 ;}
 ;{ WM Event Functions - General
@@ -1804,30 +1893,46 @@ WM_ACTIVATE(wParam, lParam, msg, hwnd)
 SnipArea(Area, SetClipboard := false, CreateWindow := true, &ObjMap?, BorderColorOut := 'Blue', BorderColorIn := 'White')
 {
 	GDIp.Startup()
-	pBitmap := GDIp.BitmapFromScreen(Area)
-	If SetClipboard
-		GDIp.SetBitmapToClipboard(pBitmap)
-	If CreateWindow and IsSet(ObjMap)
+	pBitmap := 0, hBitmap := 0, KeepGDIp := false
+	Try
 	{
-		guiObj := Gui('-Caption +AlwaysOnTop +OwnDialogs -DPIScale +E0x80000 +E0x02000000', 'SnipperWindow')
-		If Settings_ToolWindow
-			guiObj.Opt('+ToolWindow')
-		ObjMap[guiObj.hwnd] := { GuiObj: guiObj, Area: Area, Auto_Position: false }
-		guiObj.MarginX := 0, guiObj.MarginY := 0
-		hBitmap := GDIp.CreateHBITMAPFromBitmap(pBitmap)
-		guiObj.Pic := guiObj.Add('Picture', 'x3 y3', 'HBITMAP:' hBitmap)
-		guiObj.Border1 := guiObj.Add('Text', 'x2 y2 w' Area.W + 2 ' h' Area.H + 2 ' Background' BorderColorOut)
-		guiObj.Border2 := guiObj.Add('Text', 'x1 y1 w' Area.W + 4 ' h' Area.H + 4 ' Background' BorderColorIn)
-		guiObj.Border3 := guiObj.Add('Text', 'x0 y0 w' Area.W + 6 ' h' Area.H + 6 ' Background' BorderColorOut)
-		; New snips are always shown and activated, even if existing snips are hidden.
-		guiObj.Show('x' Area.X - 3 ' y' Area.Y - 3)
-		GDIp.DisposeImage(pBitmap)
-		GDIp.DeleteObject(hBitmap)
-		Return guiObj.hwnd
+		pBitmap := GDIp.BitmapFromScreen(Area)
+		If !pBitmap
+			Throw Error('Could not capture the selected screen area.')
+		If SetClipboard
+			GDIp.SetBitmapToClipboard(pBitmap)
+		If CreateWindow and IsSet(ObjMap)
+		{
+			guiObj := Gui('-Caption +AlwaysOnTop +OwnDialogs -DPIScale +E0x80000 +E0x02000000', 'SnipperWindow')
+			If Settings_ToolWindow
+				guiObj.Opt('+ToolWindow')
+			ObjMap[guiObj.hwnd] := { GuiObj: guiObj, Area: Area, Auto_Position: false }
+			guiObj.MarginX := 0, guiObj.MarginY := 0
+			hBitmap := GDIp.CreateHBITMAPFromBitmap(pBitmap)
+			guiObj.Pic := guiObj.Add('Picture', 'x3 y3', 'HBITMAP:' hBitmap)
+			guiObj.Border1 := guiObj.Add('Text', 'x2 y2 w' Area.W + 2 ' h' Area.H + 2 ' Background' BorderColorOut)
+			guiObj.Border2 := guiObj.Add('Text', 'x1 y1 w' Area.W + 4 ' h' Area.H + 4 ' Background' BorderColorIn)
+			guiObj.Border3 := guiObj.Add('Text', 'x0 y0 w' Area.W + 6 ' h' Area.H + 6 ' Background' BorderColorOut)
+			; New snips are always shown and activated, even if existing snips are hidden.
+			guiObj.Show('x' Area.X - 3 ' y' Area.Y - 3)
+			KeepGDIp := true
+			Return guiObj.hwnd
+		}
+		Return false
 	}
-	GDIp.DisposeImage(pBitmap)
-	GDIp.Shutdown()
-	Return false
+	Finally
+	{
+		Try
+		{
+			If pBitmap
+				GDIp.DisposeImage(pBitmap)
+			If hBitmap
+				GDIp.DeleteObject(hBitmap)
+		}
+		Finally
+			If !KeepGDIp
+				GDIp.Shutdown()
+	}
 }
 ;}
 ;{ SnipWinBorderColor
@@ -1888,14 +1993,12 @@ CropSnip(Hwnd)
 	}
 }
 ;}
-;{ Snip2Clipboard
-Snip2Clipboard(Borders := false, Hwnd?)
+;{ GetSnipBitmap
+; Returns an owned GDI+ bitmap; the caller must dispose it before shutting down GDI+.
+GetSnipBitmap(Hwnd, Borders := false)
 {
-	If !IsSet(Hwnd)
-		Hwnd := WinGetID('A')
 	If Borders
 	{
-		GDIp.Startup()
 		If InStr(A_OSVersion, '6.1') ; win 7
 		{
 			guiSnips[Hwnd].GuiObj.GetPos(&X, &Y, &W, &H)
@@ -1903,16 +2006,38 @@ Snip2Clipboard(Borders := false, Hwnd?)
 		}
 		Else
 			pBitmap := GDIp.BitmapFromHWND(Hwnd)
-		GDIp.SetBitmapToClipboard(pBitmap)
-		GDIp.DisposeImage(pBitmap)
-		GDIp.Shutdown()
 	}
 	Else
 	{
-		hBitMap := SendMessage(0x173, 0, 0, guiSnips[Hwnd].GuiObj.Pic)
-		GDIp.Startup()
-		GDIp.SetHBITMAPToClipboard(hBitMap)
-		GDIp.Shutdown()
+		hBitmap := SendMessage(0x173, 0, 0, guiSnips[Hwnd].GuiObj.Pic)
+		pBitmap := GDIp.CreateBitmapFromHBITMAP(hBitmap)
+	}
+	If !pBitmap
+		Throw Error('Could not acquire the snip image for output.')
+	Return pBitmap
+}
+;}
+;{ Snip2Clipboard
+Snip2Clipboard(Borders := false, Hwnd?)
+{
+	If !IsSet(Hwnd)
+		Hwnd := WinGetID('A')
+	pBitmap := 0
+	GDIp.Startup()
+	Try
+	{
+		pBitmap := GetSnipBitmap(Hwnd, Borders)
+		GDIp.SetBitmapToClipboard(pBitmap)
+	}
+	Finally
+	{
+		Try
+		{
+			If pBitmap
+				GDIp.DisposeImage(pBitmap)
+		}
+		Finally
+			GDIp.Shutdown()
 	}
 }
 ;}
@@ -1929,30 +2054,14 @@ Snip2File(Borders := false, SavePath?, FileNameOnly?, FileExt?, Hwnd?, Quality?)
 	GDIp.Startup()
 	Try
 	{
-		If Borders
-		{
-			If InStr(A_OSVersion, '6.1') ; win 7
-			{
-				guiSnips[Hwnd].GuiObj.GetPos(&X, &Y, &W, &H)
-				pBitmap := GDIp.BitmapFromScreen({ X: X, Y: Y, W: W, H: H })
-			}
-			Else
-				pBitmap := GDIp.BitmapFromHWND(Hwnd)
-			TimeStamp := FormatTime(, 'yyyy_MM_dd @ HH_mm_ss')
-			If IsSet(FileNameOnly)
-				FileName := FileNameOnly '.' FileExt
-			Else
-				FileName := TimeStamp ' (' guiSnips[Hwnd].Area.W + 6 'x' guiSnips[Hwnd].Area.H + 6 ').' FileExt
-		}
+		pBitmap := GetSnipBitmap(Hwnd, Borders)
+		If IsSet(FileNameOnly)
+			FileName := FileNameOnly '.' FileExt
 		Else
 		{
 			TimeStamp := FormatTime(, 'yyyy_MM_dd @ HH_mm_ss')
-			If IsSet(FileNameOnly)
-				FileName := FileNameOnly '.' FileExt
-			Else
-				FileName := TimeStamp ' (' guiSnips[Hwnd].Area.W 'x' guiSnips[Hwnd].Area.H ').' FileExt
-			hBitMap := SendMessage(0x173, 0, 0, guiSnips[Hwnd].GuiObj.Pic)
-			pBitmap := GDIp.CreateBitmapFromHBITMAP(hBitMap)
+			Border := Borders ? 6 : 0
+			FileName := TimeStamp ' (' guiSnips[Hwnd].Area.W + Border 'x' guiSnips[Hwnd].Area.H + Border ').' FileExt
 		}
 		SaveResult := GDIp.SaveBitmapToFile(pBitmap, SavePath FileName, Quality)
 	}
@@ -2029,7 +2138,7 @@ GetFullPathName(path)
 	Return StrGet(buf)
 }
 ;}
-;{ GDIp Class - Select GDIp library functions converted to a class specifically for this script
+;{ GDIp Class - Select GDI and GDI+ functions wrapped specifically for this script
 #DllLoad 'GdiPlus'
 Class GDIp
 {
@@ -2114,85 +2223,81 @@ Class GDIp
 		this.BitBlt(chdc, 0, 0, Area.W, Area.H, hhdc, Area.X, Area.Y)
 		this.ReleaseDC(hhdc)
 		pBitmap := this.CreateBitmapFromHBITMAP(hbm)
-		this.SelectObject(chdc, obm), this.DeleteObject(hbm), this.DeleteDC(hhdc), this.DeleteDC(chdc)
+		this.SelectObject(chdc, obm), this.DeleteObject(hbm), this.DeleteDC(chdc)
 		Return pBitmap
 	}
 	;}
 	;{ SetHBITMAPToClipboard
+	; Borrows hBitmap; transfers a separate CF_DIB allocation to Windows. Returns 0 or throws.
 	Static SetHBITMAPToClipboard(hBitmap)
 	{
-
-		off1 := A_PtrSize = 8 ? 52 : 44
-		off2 := A_PtrSize = 8 ? 32 : 24
-
-		pid := DllCall("GetCurrentProcessId", "uint")
-		hwnd := WinExist("ahk_pid " . pid)
-		r1 := DllCall("OpenClipboard", "UPtr", hwnd)
-		If !r1
-			Return -1
-
-		r2 := DllCall("EmptyClipboard")
-		If !r2
+		Info := Buffer(A_PtrSize = 8 ? 32 : 24, 0)
+		If !DllCall("gdi32\GetObjectW", "ptr", hBitmap, "int", Info.Size, "ptr", Info)
+			Throw Error('Could not read the bitmap for the clipboard.')
+		Width := NumGet(Info, 4, "int"), Height := NumGet(Info, 8, "int")
+		ImageSize := Width * Height * 4
+		If Width <= 0 or Height <= 0 or ImageSize > 0xFFFFFFFF
+			Throw Error('The bitmap dimensions are invalid for the clipboard.')
+		hdib := 0, pdib := 0, hdc := 0, ClipboardOpen := false
+		Try
 		{
-			this.DeleteObject(hBitmap)
-			DllCall("CloseClipboard")
-			Return -2
+			hdib := DllCall("GlobalAlloc", "uint", 0x42, "UPtr", 40 + ImageSize, "ptr")
+			If !hdib
+				Throw Error('Could not allocate the clipboard image.')
+			pdib := DllCall("GlobalLock", "ptr", hdib, "ptr")
+			If !pdib
+				Throw Error('Could not lock the clipboard image.')
+			NumPut("uint", 40, "int", Width, "int", Height, "ushort", 1, "ushort", 32, pdib)
+			NumPut("uint", ImageSize, pdib, 20)
+			hdc := this.CreateCompatibleDC()
+			If !hdc
+				Throw Error('Could not create the clipboard image device context.')
+			If DllCall("gdi32\GetDIBits", "ptr", hdc, "ptr", hBitmap, "uint", 0, "uint", Height
+				, "ptr", pdib + 40, "ptr", pdib, "uint", 0) != Height
+				Throw Error('Could not read the clipboard image pixels.')
+			DllCall("SetLastError", "uint", 0)
+			If !DllCall("GlobalUnlock", "ptr", hdib) and A_LastError
+				Throw Error('Could not unlock the clipboard image.')
+			pdib := 0
+			If !DllCall("user32\OpenClipboard", "ptr", A_ScriptHwnd)
+				Throw Error('Could not open the clipboard. Another application may be using it.')
+			ClipboardOpen := true
+			If !DllCall("user32\EmptyClipboard")
+				Throw Error('Could not empty the clipboard.')
+			If !DllCall("user32\SetClipboardData", "uint", 8, "ptr", hdib, "ptr")
+				Throw Error('Could not put the image on the clipboard.')
+			hdib := 0 ; Windows owns the allocation after SetClipboardData succeeds.
+			Return 0
 		}
-
-		oi := Buffer((A_PtrSize = 8) ? 104 : 84, 0)
-		DllCall("GetObject", "UPtr", hBitmap, "int", oi.size, "UPtr", oi.ptr)
-		hdib := DllCall("GlobalAlloc", "uint", 2, "UPtr", 40 + NumGet(oi, off1, "UInt"), "UPtr")
-		pdib := DllCall("GlobalLock", "UPtr", hdib, "UPtr")
-		DllCall("RtlMoveMemory", "UPtr", pdib, "UPtr", oi.ptr + off2, "UPtr", 40)
-		DllCall("RtlMoveMemory", "UPtr", pdib + 40, "UPtr", NumGet(oi, off2 - A_PtrSize, "UPtr"), "UPtr", NumGet(oi, off1, "UInt"))
-		DllCall("GlobalUnlock", "UPtr", hdib)
-		r3 := DllCall("SetClipboardData", "uint", 8, "UPtr", hdib) ; CF_DIB = 8
-		DllCall("CloseClipboard")
-		DllCall("GlobalFree", "UPtr", hdib)
-		E := r3 ? 0 : -4    ; 0 - success
-		Return E
+		Finally
+		{
+			Try
+			{
+				If ClipboardOpen and !DllCall("user32\CloseClipboard")
+					Throw Error('Could not close the clipboard.')
+			}
+			Finally
+			{
+				If pdib
+					DllCall("GlobalUnlock", "ptr", hdib)
+				If hdib
+					DllCall("GlobalFree", "ptr", hdib)
+				If hdc
+					this.DeleteDC(hdc)
+			}
+		}
 	}
 	;}
 	;{ SetBitmapToClipboard
 	Static SetBitmapToClipboard(pBitmap)
 	{
-		off1 := A_PtrSize = 8 ? 52 : 44
-		off2 := A_PtrSize = 8 ? 32 : 24
-
-		pid := DllCall("GetCurrentProcessId", "uint")
-		hwnd := WinExist("ahk_pid " . pid)
-		r1 := DllCall("OpenClipboard", "UPtr", hwnd)
-		If !r1
-			Return -1
-
 		hBitmap := this.CreateHBITMAPFromBitmap(pBitmap, 0)
 		If !hBitmap
-		{
-			DllCall("CloseClipboard")
-			Return -3
-		}
-
-		r2 := DllCall("EmptyClipboard")
-		If !r2
-		{
+			Throw Error('Could not create the bitmap for the clipboard.')
+		Try
+			Return this.SetHBITMAPToClipboard(hBitmap)
+		Finally
 			this.DeleteObject(hBitmap)
-			DllCall("CloseClipboard")
-			Return -2
-		}
-
-		oi := Buffer((A_PtrSize = 8) ? 104 : 84, 0)
-		DllCall("GetObject", "UPtr", hBitmap, "int", oi.size, "UPtr", oi.ptr)
-		hdib := DllCall("GlobalAlloc", "uint", 2, "UPtr", 40 + NumGet(oi, off1, "UInt"), "UPtr")
-		pdib := DllCall("GlobalLock", "UPtr", hdib, "UPtr")
-		DllCall("RtlMoveMemory", "UPtr", pdib, "UPtr", oi.ptr + off2, "UPtr", 40)
-		DllCall("RtlMoveMemory", "UPtr", pdib + 40, "UPtr", NumGet(oi, off2 - A_PtrSize, "UPtr"), "UPtr", NumGet(oi, off1, "UInt"))
-		DllCall("GlobalUnlock", "UPtr", hdib)
-		this.DeleteObject(hBitmap)
-		r3 := DllCall("SetClipboardData", "uint", 8, "UPtr", hdib) ; CF_DIB = 8
-		DllCall("CloseClipboard")
-		DllCall("GlobalFree", "UPtr", hdib)
-		E := r3 ? 0 : -4    ; 0 - success
-		Return E
 	}
 	;}
 	;{ CreateCompatibleDC
@@ -2242,6 +2347,49 @@ Class GDIp
 			, "UPtr", sdc
 			, "int", sx, "int", sy
 			, "uint", raster ? raster : 0x00CC0020)
+	}
+	;}
+	;{ StretchBlt
+	Static StretchBlt(ddc, dx, dy, dw, dh, sdc, sx, sy, sw, sh, raster := 0x00CC0020)
+	{
+		Return DllCall("gdi32\StretchBlt"
+			, "UPtr", ddc
+			, "int", dx, "int", dy
+			, "int", dw, "int", dh
+			, "UPtr", sdc
+			, "int", sx, "int", sy
+			, "int", sw, "int", sh
+			, "uint", raster)
+	}
+	;}
+	;{ SetStretchBltMode
+	Static SetStretchBltMode(hdc, Mode := 4)
+	{
+		Return DllCall("gdi32\SetStretchBltMode", "UPtr", hdc, "int", Mode)
+	}
+	;}
+	;{ GetStockObject
+	Static GetStockObject(Index)
+	{
+		Return DllCall("gdi32\GetStockObject", "int", Index, "UPtr")
+	}
+	;}
+	;{ SetDCBrushColor
+	Static SetDCBrushColor(hdc, Color)
+	{
+		Return DllCall("gdi32\SetDCBrushColor", "UPtr", hdc, "uint", Color, "uint")
+	}
+	;}
+	;{ FrameRect
+	Static FrameRect(hdc, Rect, Brush)
+	{
+		Return DllCall("user32\FrameRect", "UPtr", hdc, "ptr", Rect, "UPtr", Brush)
+	}
+	;}
+	;{ FillRect
+	Static FillRect(hdc, Rect, Brush)
+	{
+		Return DllCall("user32\FillRect", "UPtr", hdc, "ptr", Rect, "UPtr", Brush)
 	}
 	;}
 	;{ CreateBitmapFromHBITMAP
@@ -2295,9 +2443,9 @@ Class GDIp
 	}
 	;}
 	;{ SaveBitmapToFile
-	Static SaveBitmapToFile(pBitmap, sOutput, Quality := 75, toBase64 := 0)
+	Static SaveBitmapToFile(pBitmap, sOutput, Quality := 75)
 	{
-		_p := 0
+		_p := 0, pCodec := 0
 
 		SplitPath sOutput, , , &Extension
 		If !RegExMatch(Extension, "^(?i:BMP|DIB|RLE|JPG|JPEG|JPE|JFIF|GIF|TIF|TIFF|PNG)$")
@@ -2305,38 +2453,19 @@ Class GDIp
 
 		Extension := "." Extension
 		DllCall("gdiplus\GdipGetImageEncodersSize", "uint*", &nCount := 0, "uint*", &nSize := 0)
-		ci := Buffer(nSize)
-		DllCall("gdiplus\GdipGetImageEncoders", "uint", nCount, "uint", nSize, "UPtr", ci.ptr)
 		If !(nCount && nSize)
 			Return -2
+		ci := Buffer(nSize)
+		DllCall("gdiplus\GdipGetImageEncoders", "uint", nCount, "uint", nSize, "UPtr", ci.ptr)
 
-		Static IsUnicode := StrLen(Chr(0xFFFF))
-		If (IsUnicode)
+		Loop nCount
 		{
-			StrGet_Name := "StrGet"
-			Loop nCount
-			{
-				sString := %StrGet_Name%(NumGet(ci, (idx := (48 + 7 * A_PtrSize) * (A_Index - 1)) + 32 + 3 * A_PtrSize, "UPtr"), "UTF-16")
-				If !InStr(sString, "*" Extension)
-					Continue
+			sString := StrGet(NumGet(ci, (idx := (48 + 7 * A_PtrSize) * (A_Index - 1)) + 32 + 3 * A_PtrSize, "UPtr"), "UTF-16")
+			If !InStr(sString, "*" Extension)
+				Continue
 
-				pCodec := ci.ptr + idx
-				Break
-			}
-		} Else
-		{
-			Loop nCount
-			{
-				Location := NumGet(ci, 76 * (A_Index - 1) + 44, "UPtr")
-				nSize := DllCall("WideCharToMultiByte", "uint", 0, "uint", 0, "uint", Location, "int", -1, "uint", 0, "int", 0, "uint", 0, "uint", 0)
-				sString := Buffer(nSize)
-				DllCall("WideCharToMultiByte", "uint", 0, "uint", 0, "uint", Location, "int", -1, "str", sString, "int", nSize, "uint", 0, "uint", 0)
-				If !InStr(sString, "*" Extension)
-					Continue
-
-				pCodec := ci.ptr + 76 * (A_Index - 1)
-				Break
-			}
+			pCodec := ci.ptr + idx
+			Break
 		}
 
 		If !pCodec
@@ -2345,9 +2474,6 @@ Class GDIp
 		If (Quality != 75)
 		{
 			Quality := (Quality < 0) ? 0 : (Quality > 100) ? 100 : Quality
-			If (Quality > 90 && toBase64 = 1)
-				Quality := 90
-
 			If RegExMatch(Extension, "^\.(?i:JPG|JPEG|JPE|JFIF)$")
 			{
 				DllCall("gdiplus\GdipGetEncoderParameterListSize", "UPtr", pBitmap, "UPtr", pCodec, "uint*", &nSize)
@@ -2367,34 +2493,7 @@ Class GDIp
 			}
 		}
 
-		If (toBase64 = 1)
-		{
-			DllCall("ole32\CreateStreamOnHGlobal", "UPtr", 0, "int", true, "UPtr*", &pStream := 0)
-			_E := DllCall("gdiplus\GdipSaveImageToStream", "UPtr", pBitmap, "UPtr", pStream, "UPtr", pCodec, "uint", _p)
-			If _E
-				Return -6
-
-			DllCall("ole32\GetHGlobalFromStream", "UPtr", pStream, "uint*", &hData)
-			pData := DllCall("GlobalLock", "UPtr", hData, "UPtr")
-			nSize := DllCall("GlobalSize", "uint", pData)
-
-			bin := Buffer(nSize, 0)
-			DllCall("RtlMoveMemory", "UPtr", bin.ptr, "UPtr", pData, "uptr", nSize)
-			DllCall("GlobalUnlock", "UPtr", hData)
-			ObjRelease(pStream)
-			DllCall("GlobalFree", "UPtr", hData)
-
-			DllCall("Crypt32.dll\CryptBinaryToStringA", "UPtr", bin.ptr, "uint", nSize, "uint", 0x40000001, "UPtr", 0, "uint*", &base64Length := 0)
-			base64 := Buffer(base64Length, 0)
-			_E := DllCall("Crypt32.dll\CryptBinaryToStringA", "UPtr", bin.ptr, "uint", nSize, "uint", 0x40000001, "UPtr", &base64, "uint*", base64Length)
-			If !_E
-				Return -7
-
-			bin := Buffer(0)
-			Return StrGet(base64, base64Length, "CP0")
-		}
-
-		_E := DllCall("gdiplus\GdipSaveImageToFile", "UPtr", pBitmap, "WStr", sOutput, "UPtr", pCodec, "uint", _p)
+		_E := DllCall("gdiplus\GdipSaveImageToFile", "UPtr", pBitmap, "WStr", sOutput, "UPtr", pCodec, "ptr", _p)
 		Return _E ? -5 : 0
 	}
 	;}
