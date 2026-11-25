@@ -6,6 +6,8 @@
 ; Version: 2026 11 13 - Cascade and Tile Auto-Position for snips.
 ; Version: 2026 11 16 - Mcode and other speed optimizations
 ; Version: 2026 11 16 - Added F1 help for snip windows.
+; Version: 2026 11 23 - Cascade display order and focus
+; Version: 2026 11 24 - Minimum advanced selection dimensions
 ;
 ; #Requires AutoHotkey v2
 ;
@@ -46,6 +48,7 @@ ObjectAutoProperty() => Object.Prototype.DefineProp('__Get', { Call: (this, Name
 ;{-----------------------------------------------
 ;
 guiSnips := Map(), SnipVisible := true, Extensions := Array(), CropSelecting := false
+CropWheelAction := false, CropSelectionHwnd := 0
 MinResizeWidth := 68, MinResizeHeight := 38
 ;}
 
@@ -56,6 +59,11 @@ Settings_SavePath_Image := GetFullPathName('.\Snipper - Images\')
 Settings_SavePath_Image_Ext := 'PNG' 	; BMP|DIB|RLE|JPG|JPEG|JPE|JFIF|GIF|TIF|TIFF|PNG
 Settings_Image_Quality := 75			; JPG|JPEG|JPE|JFIF
 Settings_ToolWindow := false			; True to Hide Snips from taskbar
+CropZoomFactor := 1.25				; Zoom multiplier per mouse-wheel step; must be greater than 1
+CropBorderColorOut := 'Black'		; Magnified crop border colors: a name or 0xRRGGBB number
+CropBorderColorIn := 'White'
+CropBorderSizeOut := 3				; Magnified crop border ring widths; 2 * Out + In must not exceed 10
+CropBorderSizeIn := 3
 
 Cascade_X_Step := -20			; Positive: left, negative: right
 Cascade_Y_Step := +20			; Positive: top, negative: bottom
@@ -210,6 +218,19 @@ F1:: ShowSnipperHelp()	;	<-- @@ Snipper Help
 
 #HotIf
 
+#HotIf CropWheelActive()
+WheelUp:: CropWheelAction(1)		;	<-- [Crop selection @@ ]Zoom in
+WheelDown:: CropWheelAction(-1)	;	<-- [Crop selection @@ ]Zoom out
+#HotIf
+
+CropWheelActive()
+{
+	If !CropSelecting or !CropWheelAction
+		Return false
+	MouseGetPos(, , &Hwnd)
+	Return Hwnd = CropSelectionHwnd
+}
+
 ;}
 
 ;; CLASSES & FUNCTIONS - GUI
@@ -345,8 +366,9 @@ ShowSnipperHelp()
 	<ol>
 	<li>Right-click the source snip and choose <b>EDIT: Crop</b>. Its image must be at least __MIN_RESIZE_WIDTH__ pixels wide by __MIN_RESIZE_HEIGHT__ pixels high.</li>
 	<li>The selection initially covers the source image, without its decorative border. Drag the selection edges or corners inward to choose the crop.</li>
-	<li>Use the width-by-height label's right-click options for exact dimensions or Lock Ratio if needed. The selection is constrained to the source image.</li>
-	<li>Press <kbd>Enter</kbd> to create the cropped snip, or <kbd>Esc</kbd> to cancel. A completed crop must be at least __MIN_RESIZE_WIDTH__ pixels wide by __MIN_RESIZE_HEIGHT__ pixels high.</li>
+	<li>Use the mouse wheel over the selection to zoom in or back out to 1x. The selection stays movable and resizable; the label shows the selected source pixels. Everything inside the magnify border is captured; the border itself is not. Adjust <code>CropZoomFactor</code> in the script to change wheel sensitivity.</li>
+	<li>Use the width-by-height label's right-click options for exact source dimensions or Lock Ratio. Zoom out if a requested size cannot fit the selection frame at the current zoom.</li>
+	<li>Press <kbd>Enter</kbd> to create the cropped snip at its original pixel size, or <kbd>Esc</kbd> to cancel.</li>
 	</ol>
 	<p>The original snip stays unchanged and is held in place while cropping. Cropping creates another snip; it does not automatically copy to the clipboard or save a file.</p>
 
@@ -391,6 +413,9 @@ ShowSnipperHelp()
 	<tr><td class='f'><code>Settings_SavePath_Image_Ext := 'PNG'</code></td><td>Output image format. Supported extensions: BMP, DIB, RLE, JPG, JPEG, JPE, JFIF, GIF, TIF, TIFF and PNG. Changing this also changes the SAVE caption.</td></tr>
 	<tr><td class='f'><code>Settings_Image_Quality := 75</code></td><td>JPEG-family quality (JPG / JPEG / JPE / JFIF), from 0 to 100. Does not set PNG quality.</td></tr>
 	<tr><td class='f'><code>Settings_ToolWindow := false</code></td><td>Set true to make new snips tool windows, hiding their normal taskbar entries.</td></tr>
+	<tr><td class='f'><code>CropZoomFactor := 1.25</code></td><td>Crop zoom multiplier per wheel step. Use a value greater than 1; values closer to 1 make zooming less sensitive.</td></tr>
+	<tr><td class='f'><code>CropBorderColorOut := 'Black'</code><br><code>CropBorderColorIn := 'White'</code></td><td>Magnified crop border colors: a color name such as Red or Navy, or a 0xRRGGBB number. Unknown values use the default.</td></tr>
+	<tr><td class='f'><code>CropBorderSizeOut := 3</code><br><code>CropBorderSizeIn := 3</code></td><td>Magnified crop border ring widths in pixels (outer, inner, outer). 2 x Out + In must not exceed 10.</td></tr>
 	<tr><td class='f'><code>Cascade_X_Step := -20</code></td><td>Horizontal cascade step in pixels. Positive starts from the left; negative starts from the right. Successive snips move by this signed amount.</td></tr>
 	<tr><td class='f'><code>Cascade_Y_Step := +20</code></td><td>Vertical cascade step in pixels. Positive starts from the top; negative starts from the bottom. The X/Y signs also select the anchor corner for tiling and drag-to-position.</td></tr>
 	<tr><td class='f'><code>Position_X_Offset := -50</code></td><td>Horizontal inset from the selected primary-screen edge. Use a sign matching Cascade_X_Step: positive from the left, negative from the right.</td></tr>
@@ -1060,6 +1085,7 @@ CloseSnip(Hwnd?)
 ;{ SelectScreenRegion
 SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent := 80, CropBounds?, OwnerHwnd?)
 {
+	Global CropWheelAction, CropSelectionHwnd
 	; Initialize
 	Static guiSSR, guiInfoDialog, DisplayWH := true, X, Y, W := 0, H := 0
 	; Keep a clear center drag zone between the 10-pixel resize borders.
@@ -1069,20 +1095,24 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 		guiSSR := Gui('+AlwaysOnTop -Caption +Border +ToolWindow +LastFound -DPIScale +Resize', 'SnipperSelect')
 		guiSSR.MarginX := 0, guiSSR.MarginY := 0
 		guiSSR.BackColor := 1, WinSetTransColor(1, guiSSR)
+		guiSSR.Preview := guiSSR.Add('Picture', 'x0 y0 w1 h1 Hidden +0xE +0x4000000 -0x100')
 		guiSSR.Background := guiSSR.Add('Text', 'w' A_ScreenWidth ' h' A_ScreenHeight ' Background' Color)
-		guiSSR.OnEvent('Size', guiSSR_Size)
 		If InStr(A_OSVersion, '6.1') ; win 7
 			WinSetTransparent(Transparent, guiSSR)
 		Else
 			WinSetTransparent(Transparent, guiSSR.Background)
 		guiSSR.InfoWH := guiSSR.Add('Text', 'Background' Color ' w175 h75 Center', 'XXXX x YYYY')
+		; Keep the preview behind the existing selection controls.
+		If !DllCall('SetWindowPos', 'ptr', guiSSR.Preview.Hwnd, 'ptr', 1, 'int', 0, 'int', 0, 'int', 0, 'int', 0, 'uint', 0x13)
+			Throw OSError()
 		guiSSR.AspectRatio := false
 		OnMessage(0x84, WM_NCHITTEST)
 		OnMessage(0x83, WM_NCCALCSIZE)
+		OnMessage(0x86, WM_NCACTIVATE)
 		OnMessage(0x214, WM_SIZING)
 		OnMessage(0x216, WM_MOVING)
 		OnMessage(0x0232, WM_EXITSIZEMOVE)
-		OnExit((*) => OnMessage(0x83, WM_NCCALCSIZE, 0)) ; WM_NCCALCSIZE will cause error if Gui exist while closing
+		OnExit((*) => (OnMessage(0x83, WM_NCCALCSIZE, 0), OnMessage(0x86, WM_NCACTIVATE, 0))) ; WM_NCCALCSIZE will cause error if Gui exist while closing
 	}
 	If !IsSet(guiInfoDialog)
 	{
@@ -1099,6 +1129,8 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 	}
 	guiSSR.AdvanceSelectMode := false, guiSSR.AspectRatio := false
 	guiSSR.CropBounds := IsSet(CropBounds) ? CropBounds : false
+	guiSSR.CropZoom := 1
+	PreviewFrame := '', PreviewVisible := false, CropTimerStarted := false, CropPreviewError := false
 	ControlSetChecked(0, guiInfoDialog.CheckRatio)
 
 	If IsSet(OwnerHwnd)
@@ -1106,14 +1138,30 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 
 	Try
 	{
+		; Bind resize handling to this selection's preview state.
+		guiSSR.OnEvent('Size', guiSSR_Size)
 		; Drag Selection
 		CoordMode('Mouse', 'Screen')
-		Wprev := Hprev := 0, AdvancedSelect := false
+		Wprev := Hprev := FontPrev := 0, AdvancedSelect := false
 		If guiSSR.CropBounds
 		{
+			If !IsNumber(CropZoomFactor) or CropZoomFactor <= 1
+				Throw ValueError('CropZoomFactor must be a number greater than 1.')
+			ZoomFactor := CropZoomFactor
+			If !IsInteger(CropBorderSizeOut) or !IsInteger(CropBorderSizeIn) or CropBorderSizeOut < 0 or CropBorderSizeIn < 0
+				or 2 * CropBorderSizeOut + CropBorderSizeIn > 10
+				Throw ValueError('CropBorderSizeOut and CropBorderSizeIn must be whole numbers where 2 * Out + In is at most 10.')
+			guiSSR.PreviewBorder := 2 * CropBorderSizeOut + CropBorderSizeIn
+			SourceBitmap := SendMessage(0x173, 0, 0, guiSnips[OwnerHwnd].GuiObj.Pic)
+			If !SourceBitmap
+				Throw Error('Could not access the source snip image for the crop preview.')
 			X := CropBounds.X, Y := CropBounds.Y, W := CropBounds.W, H := CropBounds.H
 			guiSSR.Show('x' X ' y' Y ' w' W ' h' H)
 			guiSSR.Move(X, Y, W, H)
+			CropSelectionHwnd := guiSSR.Hwnd
+			CropWheelAction := CropWheel
+			SetTimer(CropRefresh, 30)
+			CropTimerStarted := true
 			Critical false
 		}
 		Else
@@ -1153,6 +1201,8 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 			WinActivate('ahk_id ' A_ScriptHwnd)
 			Loop
 			{
+				If CropPreviewError
+					Throw CropPreviewError
 				Display_WH()
 				If GetKeyState('RButton', 'P')
 					InfoWH_RButton
@@ -1172,50 +1222,62 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 				{
 					guiInfoDialog.Hide()
 					guiSSR.Hide()
-					guiSSR.CropBounds := false
 					Return false
-				}
-				If guiSSR.CropBounds and GetKeyState('Enter', 'P') and WinActive('A') = A_ScriptHwnd
-				{
-					guiSSR.GetPos(, , &W, &H)
-					If W < MinResizeWidth or H < MinResizeHeight
-					{
-						KeyWait('Enter')
-						MsgBox('The crop must be at least ' MinResizeWidth ' by ' MinResizeHeight ' pixels.', 'Crop', 0x40000)
-						ControlFocus(A_ScriptHwnd)
-						Continue
-					}
 				}
 				Sleep 10
 			} Until GetKeyState('Enter', 'P') and WinActive('A') = A_ScriptHwnd
 		}
 
 		guiSSR.GetPos(&X, &Y, &W, &H)
+		Area := guiSSR.CropBounds ? CropSelectionArea(guiSSR.CropBounds, X, Y, W, H, guiSSR.CropZoom, guiSSR.PreviewBorder)
+			: { X: X, Y: Y, W: W, H: H, X2: X + W, Y2: Y + H }
 		ControlFocus(A_ScriptHwnd)
 		guiSSR.Hide()
-		guiSSR.CropBounds := false
-		Return { X: X, Y: Y, W: W, H: H, X2: X + W, Y2: Y + H }
+		Return Area
 	}
 	Finally
 	{
+		guiSSR.OnEvent('Size', guiSSR_Size, 0)
+		CropWheelAction := false, CropSelectionHwnd := 0
+		If CropTimerStarted
+			SetTimer(CropRefresh, 0)
+		If IsSet(CropBounds)
+		{
+			guiSSR.Hide()
+			guiSSR.Preview.Visible := false
+			guiSSR.Background.Visible := true
+			guiSSR.Opt('-E0x02000000')
+			WinSetTransColor(1, guiSSR)
+			If InStr(A_OSVersion, '6.1')
+				WinSetTransparent(Transparent, guiSSR)
+		}
+		OldBitmap := SendMessage(0x172, 0, 0, guiSSR.Preview)
+		If OldBitmap
+			GDIp.DeleteObject(OldBitmap)
+		guiSSR.CropBounds := false
 		If IsSet(OwnerHwnd)
 			guiSSR.Opt('-Owner')
 	}
 
 	Display_WH(MarkAspectRatio := true)
 	{
+		Static ZoomPrev := 1
 		If GetKeyState('Shift', 'P') or DisplayWH and (W > 60 and H > 35)
 		{
 			guiSSR.GetPos(&X, &Y, &W, &H)
-			If W != Wprev or H != Hprev
+			If W != Wprev or H != Hprev or guiSSR.CropZoom != ZoomPrev
 			{
+				Dimensions := guiSSR.CropBounds ? CropSelectionArea(guiSSR.CropBounds, X, Y, W, H, guiSSR.CropZoom, guiSSR.PreviewBorder) : { W: W, H: H }
 				FontSize := MinMax(Min(W // 25, H // 5), 8, 20)
 				PosWHx := Max(1, (W - FontSize * 6) // 2), PosWHy := Max(1, (H - FontSize * 2) // 2)
-				guiSSR.InfoWH.SetFont('s' FontSize)
-				guiSSR.InfoWH.Text := (guiSSR.AspectRatio && MarkAspectRatio ? '[' W 'x' H ']' : W 'x' H)
+				If FontSize != FontPrev
+					guiSSR.InfoWH.SetFont('s' FontSize), FontPrev := FontSize
+				Label := guiSSR.AspectRatio && MarkAspectRatio ? '[' Dimensions.W 'x' Dimensions.H ']' : Dimensions.W 'x' Dimensions.H
+				If guiSSR.InfoWH.Text != Label
+					guiSSR.InfoWH.Text := Label
 				guiSSR.InfoWH.Move(PosWHx, PosWHy, FontSize ** 1.7 + 15, FontSize * 2)
 				guiSSR.InfoWH.Visible := true
-				Wprev := W, Hprev := H
+				Wprev := W, Hprev := H, ZoomPrev := guiSSR.CropZoom
 			}
 		}
 		Else
@@ -1255,13 +1317,20 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 		{
 			guiSSR.GetPos(&X, &Y)
 			Bounds := guiSSR.CropBounds
-			MinWidth := Min(MinResizeWidth, Bounds.W), MinHeight := Min(MinResizeHeight, Bounds.H)
+			Zoom := guiSSR.CropZoom
+			Inset := Zoom > 1 ? 2 * guiSSR.PreviewBorder : 0
+			MinWidth := Max(1, Round((MinResizeWidth - Inset) / Zoom)), MinHeight := Max(1, Round((MinResizeHeight - Inset) / Zoom))
+			MaxWidth := Max(1, Round((Bounds.W - Inset) / Zoom)), MaxHeight := Max(1, Round((Bounds.H - Inset) / Zoom))
 			If !RegExMatch(Width, '^\d+$') or !RegExMatch(Height, '^\d+$')
-				or Width < MinWidth or Height < MinHeight or X + Width > Bounds.X + Bounds.W or Y + Height > Bounds.Y + Bounds.H
+				or Width < MinWidth or Height < MinHeight or Width > MaxWidth or Height > MaxHeight
 			{
-				MsgBox('Enter whole-number dimensions of at least ' MinWidth ' by ' MinHeight ' pixels`nthat fit within the snip of ' Bounds.W ' by ' Bounds.H '.', 'Crop', 0x40000)
+				MsgBox('At the current zoom, enter whole-number dimensions from ' MinWidth ' to ' MaxWidth
+					' pixels wide and ' MinHeight ' to ' MaxHeight ' pixels high.`nChange the zoom to enter other sizes.', 'Crop', 0x40000)
 				Return false
 			}
+			Width := Min(Bounds.W, Max(MinResizeWidth, Round(Width * Zoom) + Inset))
+			Height := Min(Bounds.H, Max(MinResizeHeight, Round(Height * Zoom) + Inset))
+			CropFramePosition(Bounds, &X, &Y, Width, Height, Zoom, guiSSR.PreviewBorder)
 		}
 		Else If !Width or !Height
 		{
@@ -1288,17 +1357,137 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 		If GuiCtrlObj.Value
 		{
 			guiSSR.GetPos(, , &W, &H)
-			guiSSR.AspectRatio := W / H, guiSSR.InfoWH.Text := '[' W 'x' H ']'
+			guiSSR.AspectRatio := W / H
 		}
 		Else
-			guiSSR.AspectRatio := false, guiSSR.InfoWH.Text := W 'x' H
+			guiSSR.AspectRatio := false
+		Wprev := Hprev := 0
+		Display_WH()
+	}
+
+	CropWheel(Direction)
+	{
+		Critical 'On'
+		guiSSR.GetPos(&FrameX, &FrameY, &FrameW, &FrameH)
+		Zoom := guiSSR.CropZoom
+		NewZoom := Direction > 0 ? Min(Max(Zoom, FrameW, FrameH), Zoom * ZoomFactor) : Max(1, Zoom / ZoomFactor)
+		If Direction < 0 and NewZoom < 1.000000001
+			NewZoom := 1
+		If Zoom = NewZoom
+			Return
+		guiSSR.CropZoom := NewZoom
+		CropFramePosition(guiSSR.CropBounds, &FrameX, &FrameY, FrameW, FrameH, NewZoom, guiSSR.PreviewBorder)
+		guiSSR.Move(FrameX, FrameY, FrameW, FrameH)
+		CropRefresh()
+		Display_WH()
+	}
+
+	CropRefresh()
+	{
+		Critical 'On'
+		Try CropRender()
+		Catch Error as Err
+		{
+			CropPreviewError := Err
+			CropWheelAction := false
+			SetTimer(CropRefresh, 0)
+			guiSSR.Hide()
+		}
+	}
+
+	CropRender()
+	{
+		If !guiSnips.Has(OwnerHwnd)
+			Throw Error('The selected snip is no longer available.')
+		If guiSSR.CropZoom = 1
+		{
+			If PreviewVisible
+			{
+				guiSSR.Preview.Visible := false
+				guiSSR.Background.Visible := true
+				guiSSR.Opt('-E0x02000000')
+				WinSetTransColor(1, guiSSR)
+				If InStr(A_OSVersion, '6.1')
+					WinSetTransparent(Transparent, guiSSR)
+				; Restore the normal selection frame suppressed while magnified.
+				DllCall('RedrawWindow', 'ptr', guiSSR.Hwnd, 'ptr', 0, 'ptr', 0, 'uint', 0x0181)
+				SendMessage(0x86, WinActive('A') = guiSSR.Hwnd, 0, guiSSR)
+				PreviewVisible := false, PreviewFrame := ''
+			}
+			Return
+		}
+		guiSSR.GetPos(&FrameX, &FrameY, &FrameW, &FrameH)
+		Display_WH()
+		Frame := FrameX ',' FrameY ',' FrameW ',' FrameH ',' guiSSR.CropZoom
+		If Frame = PreviewFrame
+			Return
+		Area := CropSelectionArea(guiSSR.CropBounds, FrameX, FrameY, FrameW, FrameH, guiSSR.CropZoom, guiSSR.PreviewBorder)
+		Border := guiSSR.PreviewBorder
+		SourceDC := 0, DestDC := 0, Bitmap := 0, OldSource := 0, OldDest := 0
+		Try
+		{
+			SourceDC := GDIp.CreateCompatibleDC(), DestDC := GDIp.CreateCompatibleDC()
+			If !SourceDC or !DestDC
+				Throw Error('Could not create the crop preview device context.')
+			; 24-bit avoids alpha, because GDI border pixels would otherwise render transparent.
+			Bitmap := GDIp.CreateDIBSection(FrameW, FrameH, DestDC, 24)
+			If !Bitmap
+				Throw Error('Could not create the crop preview bitmap.')
+			OldSource := GDIp.SelectObject(SourceDC, SourceBitmap), OldDest := GDIp.SelectObject(DestDC, Bitmap)
+			If !OldSource or !OldDest or OldSource = -1 or OldDest = -1
+				Throw Error('Could not select the crop preview bitmap.')
+			If !DllCall('gdi32\SetStretchBltMode', 'ptr', DestDC, 'int', 3)
+				Throw Error('Could not set the crop preview scaling mode.')
+			; Stretch the source area into the space inside the border, so every visible pixel is captured.
+			If !DllCall('gdi32\StretchBlt', 'ptr', DestDC, 'int', Border, 'int', Border, 'int', FrameW - 2 * Border, 'int', FrameH - 2 * Border
+				, 'ptr', SourceDC, 'int', Area.X - CropBounds.X, 'int', Area.Y - CropBounds.Y
+				, 'int', Area.W, 'int', Area.H, 'uint', 0x00CC0020)
+				Throw Error('Could not draw the crop preview.')
+			DrawCropPreviewBorder(DestDC, FrameW, FrameH, CropBorderColorOut, CropBorderColorIn, CropBorderSizeOut, CropBorderSizeIn)
+			GDIp.SelectObject(DestDC, OldDest), OldDest := 0
+			OldBitmap := SendMessage(0x172, 0, Bitmap, guiSSR.Preview)
+			If SendMessage(0x173, 0, 0, guiSSR.Preview) != Bitmap
+				GDIp.DeleteObject(Bitmap)
+			Bitmap := 0
+			If OldBitmap
+				GDIp.DeleteObject(OldBitmap)
+			If !PreviewVisible
+			{
+				guiSSR.Background.Visible := false
+				WinSetTransColor('Off', guiSSR)
+				guiSSR.Opt('+E0x02000000')
+				guiSSR.Preview.Visible := true
+				If !DllCall('SetWindowPos', 'ptr', guiSSR.InfoWH.Hwnd, 'ptr', 0, 'int', 0, 'int', 0, 'int', 0, 'int', 0, 'uint', 0x13)
+					Throw OSError()
+				PreviewVisible := true
+			}
+			PreviewFrame := Frame
+		}
+		Finally
+		{
+			If OldSource and OldSource != -1
+				GDIp.SelectObject(SourceDC, OldSource)
+			If OldDest and OldDest != -1
+				GDIp.SelectObject(DestDC, OldDest)
+			If Bitmap
+				GDIp.DeleteObject(Bitmap)
+			If SourceDC
+				GDIp.DeleteDC(SourceDC)
+			If DestDC
+				GDIp.DeleteDC(DestDC)
+		}
 	}
 
 	guiSSR_Size(guiSSR, WindowMinMax, Width, Height)
 	{
 		If guiSSR.AdvanceSelectMode
 		{
-			guiSSR.Background.Move(0, 0), guiSSR.Background.Redraw()
+			; Resizing from the left or top leaves child controls at their old screen position, so re-anchor both.
+			guiSSR.Preview.Move(0, 0), guiSSR.Background.Move(0, 0)
+			If guiSSR.CropBounds and guiSSR.CropZoom > 1
+				CropRefresh()
+			Else
+				guiSSR.Background.Redraw()
 			Display_WH()
 		}
 	}
@@ -1355,7 +1544,23 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 			R := NumGet(lParam, 8, 'Int'), B := NumGet(lParam, 12, 'Int')
 			LeftEdge := wParam = 1 or wParam = 4 or wParam = 7
 			TopEdge := wParam = 3 or wParam = 4 or wParam = 5
-			If guiSSR.AspectRatio
+			If guiSSR.CropZoom > 1
+			{
+				AnchorX := LeftEdge ? R : L, AnchorY := TopEdge ? B : T
+				Width := Max(1, R - L), Height := Max(1, B - T)
+				If guiSSR.AspectRatio
+				{
+					Scale := Min(1, Bounds.W / Width, Bounds.H / Height)
+					Width := Max(1, Round(Width * Scale)), Height := Max(1, Round(Height * Scale))
+				}
+				Else
+					Width := Min(Width, Bounds.W), Height := Min(Height, Bounds.H)
+				L := LeftEdge ? AnchorX - Width : AnchorX
+				T := TopEdge ? AnchorY - Height : AnchorY
+				CropFramePosition(Bounds, &L, &T, Width, Height, guiSSR.CropZoom, guiSSR.PreviewBorder)
+				R := L + Width, B := T + Height
+			}
+			Else If guiSSR.AspectRatio
 			{
 				AnchorX := LeftEdge ? R : L, AnchorY := TopEdge ? B : T
 				MaxW := LeftEdge ? AnchorX - Bounds.X : Bounds.X + Bounds.W - AnchorX
@@ -1385,8 +1590,7 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 		Bounds := guiSSR.CropBounds
 		L := NumGet(lParam, 0, 'Int'), T := NumGet(lParam, 4, 'Int')
 		W := NumGet(lParam, 8, 'Int') - L, H := NumGet(lParam, 12, 'Int') - T
-		L := MinMax(L, Bounds.X, Bounds.X + Bounds.W - W)
-		T := MinMax(T, Bounds.Y, Bounds.Y + Bounds.H - H)
+		CropFramePosition(Bounds, &L, &T, W, H, guiSSR.CropZoom, guiSSR.PreviewBorder)
 		NumPut('int', L, 'int', T, 'int', L + W, 'int', T + H, lParam)
 	}
 
@@ -1430,6 +1634,13 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 		Return 0
 	}
 
+	WM_NCACTIVATE(wParam, lParam, msg, hwnd)
+	{
+		; The default handler paints the thick selection frame over the magnified preview.
+		If hwnd = guiSSR.Hwnd and guiSSR.Preview.Visible
+			Return 1
+	}
+
 	WM_NCHITTEST(wParam, lParam, msg, hwnd)
 	{
 		Static Border_Size := 10
@@ -1471,6 +1682,94 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 		; else default hit-testing
 	}
 	;}
+}
+;}
+;{ Crop selection geometry
+; Colors are 0xRRGGBB numbers (hex or decimal) or names from ColorTable; anything else uses the default color.
+; The border is three rings: outer, inner, outer. 2 * BorderSizeOut + BorderSizeIn must not exceed 10 pixels,
+; which keeps it inside the resize hit zone.
+DrawCropPreviewBorder(DC, Width, Height, BorderColorOut := 'Black', BorderColorIn := 'White', BorderSizeOut := 3, BorderSizeIn := 3)
+{
+	Static ColorTable := Map('Black', 0x000000, 'White', 0xFFFFFF, 'Red', 0xFF0000, 'Lime', 0x00FF00, 'Green', 0x008000
+			, 'Blue', 0x0000FF, 'Yellow', 0xFFFF00, 'Cyan', 0x00FFFF, 'Aqua', 0x00FFFF, 'Magenta', 0xFF00FF
+			, 'Fuchsia', 0xFF00FF, 'Orange', 0xFFA500, 'Purple', 0x800080, 'Pink', 0xFFC0CB, 'Brown', 0xA52A2A
+			, 'Maroon', 0x800000, 'Navy', 0x000080, 'Olive', 0x808000, 'Teal', 0x008080, 'Silver', 0xC0C0C0
+			, 'Gray', 0x808080, 'Grey', 0x808080, 'LightGray', 0xD3D3D3, 'DarkGray', 0xA9A9A9, 'Gold', 0xFFD700)
+	If !IsInteger(BorderSizeOut) or !IsInteger(BorderSizeIn) or BorderSizeOut < 0 or BorderSizeIn < 0
+		or 2 * BorderSizeOut + BorderSizeIn > 10
+		Throw ValueError('Crop border sizes must be whole numbers where 2 * BorderSizeOut + BorderSizeIn is at most 10.')
+	ColorOut := ResolveColor(BorderColorOut, 'Black'), ColorIn := ResolveColor(BorderColorIn, 'White')
+	; DC_BRUSH draws with the color set by SetDCBrushColor, so no brushes need creating or deleting.
+	If !DcBrush := DllCall('gdi32\GetStockObject', 'int', 18, 'ptr')
+		Throw Error('Could not obtain the brush for the crop selection border.')
+
+	BorderSize := 2 * BorderSizeOut + BorderSizeIn
+	Rect := Buffer(16)
+	Loop BorderSize
+	{
+		Inset := A_Index - 1
+		SetBrushColor(Inset >= BorderSizeOut and Inset < BorderSizeOut + BorderSizeIn ? ColorIn : ColorOut)
+		NumPut('int', Inset, 'int', Inset, 'int', Width - Inset, 'int', Height - Inset, Rect)
+		If !DllCall('user32\FrameRect', 'ptr', DC, 'ptr', Rect, 'ptr', DcBrush)
+			Throw Error('Could not draw the crop selection border.')
+	}
+	; Center the handles in the border so they never cover the preview area.
+	HandleSize := Min(7, BorderSize), HandleInset := (BorderSize - HandleSize) // 2
+	For Row, Top in [HandleInset, (Height - HandleSize) // 2, Height - HandleInset - HandleSize]
+		For Column, Left in [HandleInset, (Width - HandleSize) // 2, Width - HandleInset - HandleSize]
+		{
+			If Row = 2 and Column = 2 or HandleSize < 1
+				Continue
+			SetBrushColor(ColorOut)
+			NumPut('int', Left, 'int', Top, 'int', Left + HandleSize, 'int', Top + HandleSize, Rect)
+			If !DllCall('user32\FillRect', 'ptr', DC, 'ptr', Rect, 'ptr', DcBrush)
+				Throw Error('Could not draw the crop resize handles.')
+			If HandleSize < 3
+				Continue
+			SetBrushColor(ColorIn)
+			NumPut('int', Left + 1, 'int', Top + 1, 'int', Left + HandleSize - 1, 'int', Top + HandleSize - 1, Rect)
+			If !DllCall('user32\FillRect', 'ptr', DC, 'ptr', Rect, 'ptr', DcBrush)
+				Throw Error('Could not draw the crop resize handles.')
+		}
+
+	ResolveColor(Value, Default)
+	{
+		If IsInteger(Value) and Integer(Value) >= 0 and Integer(Value) <= 0xFFFFFF
+			RGB := Integer(Value)
+		Else If Value is String and ColorTable.Has(Value)
+			RGB := ColorTable[Value]
+		Else
+			RGB := ColorTable[Default]
+		; GDI expects 0xBBGGRR.
+		Return (RGB & 0xFF) << 16 | RGB & 0xFF00 | RGB >> 16
+	}
+
+	SetBrushColor(BGR)
+	{
+		If DllCall('gdi32\SetDCBrushColor', 'ptr', DC, 'uint', BGR, 'uint') = 0xFFFFFFFF
+			Throw Error('Could not set the crop selection border color.')
+	}
+}
+
+; At zoom levels above 1, Border pixels on each side of the frame hold the magnified-preview border, not source pixels.
+CropSelectionArea(Bounds, X, Y, W, H, Zoom, Border := 0)
+{
+	Inset := Zoom > 1 ? 2 * Border : 0
+	Width := Min(Bounds.W, Max(1, Round((W - Inset) / Zoom)))
+	Height := Min(Bounds.H, Max(1, Round((H - Inset) / Zoom)))
+	Left := MinMax(X + Floor((W - Width) / 2), Bounds.X, Bounds.X + Bounds.W - Width)
+	Top := MinMax(Y + Floor((H - Height) / 2), Bounds.Y, Bounds.Y + Bounds.H - Height)
+	Return { X: Left, Y: Top, W: Width, H: Height, X2: Left + Width, Y2: Top + Height }
+}
+
+CropFramePosition(Bounds, &X, &Y, W, H, Zoom, Border := 0)
+{
+	Inset := Zoom > 1 ? 2 * Border : 0
+	Width := Min(Bounds.W, Max(1, Round((W - Inset) / Zoom)))
+	Height := Min(Bounds.H, Max(1, Round((H - Inset) / Zoom)))
+	OffsetX := Floor((W - Width) / 2), OffsetY := Floor((H - Height) / 2)
+	X := MinMax(X, Bounds.X - OffsetX, Bounds.X + Bounds.W - Width - OffsetX)
+	Y := MinMax(Y, Bounds.Y - OffsetY, Bounds.Y + Bounds.H - Height - OffsetY)
 }
 ;}
 ;{ WM Event Functions - General
