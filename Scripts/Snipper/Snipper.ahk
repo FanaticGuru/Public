@@ -10,6 +10,9 @@
 ; Version: 2026 11 24 - Minimum Advanced Selection dimensions
 ; Version: 2026 11 25 - Directional keys for precision Advanced Selection
 ; Version: 2026 11 25 - Refactored to improve baseline handling for crop geometry functions and clipboard operations
+; Version: 2026 11 25 - Reversible thumbnail placeholders for snips
+; Version: 2026 11 26 - Configurable corner arrows to identify cached thumbnails
+; Version: 2026 11 26 - Double-click snip/thumbnail toggle preserving auto-position membership
 ;
 ; #Requires AutoHotkey v2
 ;
@@ -61,18 +64,23 @@ Settings_SavePath_Image := GetFullPathName('.\Snipper - Images\')
 Settings_SavePath_Image_Ext := 'PNG' 	; BMP|DIB|RLE|JPG|JPEG|JPE|JFIF|GIF|TIF|TIFF|PNG
 Settings_Image_Quality := 75			; JPG|JPEG|JPE|JFIF
 Settings_ToolWindow := false			; True to Hide Snips from taskbar
-CropZoomFactor := 1.25				; Zoom multiplier per mouse-wheel step; must be greater than 1
-CropBorderColorOut := 'Black'		; Magnified crop border colors: a name or 0xRRGGBB number
+ThumbWidth := 150, ThumbHeight := 150	; Thumbnail image dimensions in pixels
+ThumbArrowSize := 30					; Corner arrow width/height in pixels; 0 disables
+ThumbArrowBold := 3						; Thickness of each Out/In/Out layer; total is 3 * Bold
+ThumbArrowColorOut := 'Black'			; Arrow colors: a name or 0xRRGGBB number
+ThumbArrowColorIn := 'White'
+CropZoomFactor := 1.25					; Zoom multiplier per mouse-wheel step; must be greater than 1
+CropBorderColorOut := 'Black'			; Magnified crop border colors: a name or 0xRRGGBB number
 CropBorderColorIn := 'White'
-CropBorderSizeOut := 3				; Magnified crop border ring widths; 2 * Out + In must not exceed 10
+CropBorderSizeOut := 3					; Magnified crop border ring widths; 2 * Out + In must not exceed 10
 CropBorderSizeIn := 3
 
-Cascade_X_Step := -20			; Positive: left, negative: right
-Cascade_Y_Step := +20			; Positive: top, negative: bottom
-Position_X_Offset := -50		; Sign should match the direction of Cascade_X_Step
-Position_Y_Offset := +50		; Sign should match the direction of Cascade_Y_Step
-AutoPositionMethod := 'Cascade' ; 'Cascade' or 'Tile'
-AutoPositionDrag := true		; True to enable auto-positioning after dragging snip
+MarginTop := 20, MarginBottom := 80, MarginRight := 20, MarginLeft := 20
+AutoPositionLocation := 'TopRight'	; TopLeft, TopRight, BottomRight, or BottomLeft
+Cascade_X_Step := 40				; Positive distance away from the selected corner
+Cascade_Y_Step := 40				; Positive distance away from the selected corner
+AutoPositionMethod := 'Cascade'		; 'Cascade' or 'Tile'
+AutoPositionDrag := true			; True to enable auto-positioning after dragging snip
 ;}
 
 ;; #INCLUDE EXTENSION
@@ -88,7 +96,7 @@ AutoPositionDrag := true		; True to enable auto-positioning after dragging snip
 ;
 ; Data for Context Menu Gui
 ContextSnipMenuData := [], PrevApp := ''
-ContextSnipMenuData.Push('SETTINGS  |  SNIP INFO', '', '', 'VIEW:  Hide', 'VIEW:  Hide All', 'VIEW:  Show All', '', 'POSITION:  Cascade', 'POSITION:  Tile', '', 'EDIT:  Crop', '', 'COPY:  Clipboard', '', 'SAVE:  ' Settings_SavePath_Image_Ext ' File',)
+ContextSnipMenuData.Push('SETTINGS  |  SNIP INFO', '', '', 'VIEW:  Hide', 'VIEW:  Hide All', 'VIEW:  Show All', 'VIEW:  Thumbnail', '', 'POSITION:  Cascade', 'POSITION:  Tile', '', 'EDIT:  Crop', '', 'COPY:  Clipboard', '', 'SAVE:  ' Settings_SavePath_Image_Ext ' File',)
 For Index, Item in Extensions
 	For App, AppObj in Item.OwnProps()
 	{
@@ -115,7 +123,7 @@ guiSettings.SetFont()
 guiSettings.Add('Text', 'x20 yp+10')
 For ItemPos, Item in RangeArray(ContextSnipMenuData, 2, ContextSnipMenuData.Length - 1)
 {
-	If ItemPos = 2
+	If ItemPos = 2 or (!IsObject(Item) and Item = 'VIEW:  Thumbnail')
 		Continue
 	IsObject(Item) ? ItemName := Item.Text : ItemName := Item
 	(ItemName && guiSettings.Check.%ItemPos% := guiSettings.Add('CheckBox', ' yp+20', ' Border with ' ItemName))
@@ -165,6 +173,31 @@ Try DllCall("SetThreadDpiAwarenessContext", "ptr", -3, "ptr")
 	SetSnipsVisible(!SnipVisible)
 }
 
+^+PrintScreen:: ;	<-- Toggle Thumbnail/Restore of All Snips
+{
+	If CropSelecting
+	{
+		MsgBox('Finish or cancel cropping before changing thumbnails.', 'Thumbnail', 0x40000)
+		Return
+	}
+	Thumbnail := false
+	For Hwnd, guiSnip in guiSnips
+		If !guiSnip.Thumbnail
+		{
+			Thumbnail := true
+			Break
+		}
+	Reposition := Thumbnail
+	For Hwnd, guiSnip in guiSnips
+	{
+		SetSnipThumbnail(Hwnd, Thumbnail)
+		If !Thumbnail and guiSnip.Auto_Position
+			Reposition := true
+	}
+	If Reposition
+		RepositionFlaggedSnips()
+}
+
 SetSnipsVisible(Visible)
 {
 	Global SnipVisible
@@ -195,8 +228,8 @@ SetSnipsVisible(Visible)
 	If WinGetTitle('ahk_id' OutputVarWin) = 'SnipperWindow'
 	{
 		WinActivate('ahk_id ' OutputVarWin)
-		WinGetPos(&X, &Y, &W, &H, 'ahk_id ' OutputVarWin)
-		ContextSnipMenu.Rename('1&', ContextSnipMenuData[1] ':    ' W - 6 ' Width by ' H - 6 ' Height')
+		Area := guiSnips[OutputVarWin].Area
+		ContextSnipMenu.Rename('1&', ContextSnipMenuData[1] ':    ' Area.W ' Width by ' Area.H ' Height')
 		ContextSnipMenu.Parent.Hwnd := OutputVarWin
 		ContextSnipMenu.Position := { X: MenuX, Y: MenuY }
 		UpdateContextMenuCheckmarks(OutputVarWin)
@@ -258,201 +291,208 @@ ShowSnipperHelp()
 	}
 	HelpHtml := "
 	(LTrim
-	<html>
-	<head>
-	<meta http-equiv='X-UA-Compatible' content='IE=edge'>
-	<title>Snipper - Help</title>
-	<style>
-	body { font-family: 'Segoe UI', Tahoma, sans-serif; font-size: 10pt; color: #222; background: #f4f6f9; margin: 0; padding: 0; }
-	.banner { background: #1f4e79; color: #fff; padding: 18px 28px; }
-	.banner h1 { margin: 0; font-size: 22pt; font-weight: normal; }
-	.banner p { margin: 4px 0 0 0; color: #cfe2f3; }
-	.page { padding: 8px 28px 28px 28px; }
-	h2 { color: #1f4e79; font-size: 14pt; border-bottom: 2px solid #9fc5e8; padding-bottom: 3px; margin: 26px 0 10px 0; }
-	h3 { color: #2e75b6; font-size: 11pt; margin: 16px 0 4px 0; }
-	p { margin: 6px 0; line-height: 1.4; }
-	ul, ol { margin: 6px 0 6px 0; padding-left: 26px; line-height: 1.5; }
-	table { border-collapse: collapse; width: 100%; margin: 6px 0; background: #fff; }
-	th { background: #2e75b6; color: #fff; text-align: left; padding: 5px 10px; }
-	td { padding: 5px 10px; border-bottom: 1px solid #dde5ee; vertical-align: top; line-height: 1.35; }
-	td.f { width: 31%; font-weight: bold; color: #1f4e79; background: #eef4fb; }
-	kbd { font-family: Consolas, monospace; background: #fff; border: 1px solid #9aa9b8; border-bottom: 2px solid #9aa9b8; padding: 0 5px; color: #000; }
-	code, pre { font-family: Consolas, monospace; background: #fff4d6; color: #7a3e00; }
-	code { padding: 0 3px; }
-	pre { padding: 8px 12px; border-left: 4px solid #e0a800; margin: 8px 0; }
-	.note { background: #e7f4e4; border-left: 4px solid #5cb85c; padding: 7px 12px; margin: 10px 0; }
-	.warn { background: #fdeaea; border-left: 4px solid #d9534f; padding: 7px 12px; margin: 10px 0; }
-	.toc { background: #fff; border: 1px solid #c9d6e4; padding: 8px 16px; margin: 14px 0; }
-	.toc a { display: inline-block; margin: 3px 14px 3px 0; color: #1f4e79; text-decoration: none; }
-	.toc a:hover { text-decoration: underline; }
-	a { color: #1f4e79; }
-	</style>
-	</head>
-	<body>
-	<div class='banner'>
-	<h1>Snipper</h1>
-	<p>Capture screen regions, keep image references on top, and arrange, crop, copy or save your snips.</p>
-	</div>
-	<div class='page'>
-	<div class='toc'><b>Contents:</b><br>
-	<a href='#quick'>Quick start</a> <a href='#keys'>Hotkeys</a> <a href='#capture'>Creating a snip</a>
-	<a href='#selection'>Shift-drag / selection options</a> <a href='#windows'>Snip windows</a>
-	<a href='#menu'>Snip context menu</a> <a href='#crop'>Cropping</a> <a href='#position'>Auto-positioning</a>
-	<a href='#settings'>Settings and borders</a> <a href='#files'>Copying and saving</a>
-	<a href='#defaults'>Default variables</a> <a href='#extensions'>Extensions</a> <a href='#tips'>Tips and limitations</a>
-	</div>
-
-	<a name='quick'></a><h2>Quick start</h2>
-	<ol>
-	<li>Hold <kbd>Win</kbd>, press and hold the <b>left mouse button</b>, and drag around the screen region you want.</li>
-	<li>Release the left button to create an always-on-top image window.</li>
-	<li>Drag the snip to move it. Right-click it for its context menu.</li>
-	<li>Press <kbd>F1</kbd> with a snip focused to open this help. Press <kbd>Esc</kbd> with a snip focused to close that snip.</li>
-	</ol>
-	<div class='note'>For precise selection, hold <kbd>Shift</kbd> when releasing the initial drag. Adjust the selection before pressing <kbd>Enter</kbd> to capture it.</div>
-
-	<a name='keys'></a><h2>Hotkeys</h2>
-	<table>
-	<tr><th>Hotkey / gesture</th><th>What it does</th></tr>
-	<tr><td class='f'><kbd>Win</kbd> + left-drag</td><td>Capture a region into a snip window. Does not change the clipboard.</td></tr>
-	<tr><td class='f'><kbd>Win</kbd>+<kbd>Ctrl</kbd> + left-drag</td><td>Create a snip window and copy the captured image to the clipboard.</td></tr>
-	<tr><td class='f'><kbd>Win</kbd>+<kbd>Alt</kbd> + left-drag</td><td>Copy the captured image to the clipboard without creating a snip window.</td></tr>
-	<tr><td class='f'><kbd>Shift</kbd> at drag release</td><td>Keep the selection open for precise adjustment. Works with all three capture gestures.</td></tr>
-	<tr><td class='f'><kbd>Shift</kbd>+<kbd>PrintScreen</kbd></td><td>Toggle showing or hiding all snips.</td></tr>
-	<tr><td class='f'><kbd>Ctrl</kbd>+<kbd>PrintScreen</kbd></td><td>Select Cascade mode, flag all snips for auto-positioning, and arrange the visible ones.</td></tr>
-	<tr><td class='f'><kbd>Alt</kbd>+<kbd>PrintScreen</kbd></td><td>Select Tile mode, flag all snips for auto-positioning, and arrange the visible ones.</td></tr>
-	<tr><td class='f'>Right-click a snip</td><td>Open that snip's context menu.</td></tr>
-	<tr><td class='f'><kbd>F1</kbd> / <kbd>Esc</kbd> on a snip</td><td>Open this help / close the focused snip. These shortcuts are disabled during crop selection.</td></tr>
-	<tr><td class='f'><kbd>Enter</kbd> in advanced selection</td><td>Finish adjusting the selection and capture it. Return focus to the selection if needed.</td></tr>
-	<tr><td class='f'>Arrows / <kbd>Ctrl</kbd>+arrows / <kbd>Alt</kbd>+arrows</td><td>Move the selection / resize its top-left edge / resize its bottom-right edge. Hold Shift for 5 pixels instead of 1. Works in advanced and crop selection, including magnification; increments are captured pixels.</td></tr>
-	<tr><td class='f'><kbd>Esc</kbd> in crop selection</td><td>Cancel cropping; keep the original snip.</td></tr>
-	<tr><td class='f'><kbd>Shift</kbd> when choosing an output command</td><td>Temporarily invert its saved border-inclusion preference; does not change the saved setting.</td></tr>
-	</table>
-
-	<a name='capture'></a><h2>Creating a snip</h2>
-	<p>Start any capture gesture at one corner of the desired region, drag in any direction, then release the left mouse button. The colored overlay outlines the area; the width-by-height label reports its dimensions in pixels.</p>
-	<p>A normal capture completes immediately on release. Both dimensions must exceed 8 pixels. The initial capture contains screen pixels, not Snipper's decorative window border. Existing windows covering the target area can appear in the capture.</p>
-	<p>The dimension label is normally shown when the selection is larger than 60 by 35 pixels. Holding <kbd>Shift</kbd> requests the label even for smaller selections.</p>
-
-	<a name='selection'></a><h2>Shift-drag and the selection options dialog</h2>
-	<p><b>Hold Shift during the initial drag</b> to enter advanced selection. While Shift is held, the selection stays at least __MIN_RESIZE_WIDTH__ pixels wide by __MIN_RESIZE_HEIGHT__ pixels high. Release the mouse button to enter adjustment mode, then release Shift, drag an edge or corner to resize the selection, drag the center dimensions to move the entire area, and press <kbd>Enter</kbd> to finish. Cropping remains limited by its source.</p>
-	<p>While adjusting, <b>right-click directly on the width-by-height label</b> to open the selection options dialog. This is the creation-time context action; it is different from the context menu on an existing snip.</p>
-	<table>
-	<tr><th>Option</th><th>How to use it</th></tr>
-	<tr><td class='f'>Width / Height</td><td>Enter the desired dimensions in pixels. Fill in both values before choosing Apply or Ok.</td></tr>
-	<tr><td class='f'>Lock Ratio</td><td>Lock the current width-to-height ratio while resizing. Applying new dimensions with this checked sets the ratio to those dimensions. Square brackets around the dimension label indicate a locked ratio.</td></tr>
-	<tr><td class='f'>Display W x H</td><td>Choose whether to display the dimension label normally. Shift can still request the label. This choice is remembered for the current script session.</td></tr>
-	<tr><td class='f'>Apply</td><td>Apply the entered size and leave the dialog open.</td></tr>
-	<tr><td class='f'>Ok</td><td>Apply the size and hide the dialog. This does not finish capturing: return to the selection and press Enter.</td></tr>
-	<tr><td class='f'>Cancel</td><td>Hide the options dialog without applying the current edits. Previously applied sizes are not undone, and the selection remains open.</td></tr>
-	</table>
-	<p>The overlay is normally lime while active and red while inactive. If Enter does not finish selection after using the dialog or another application, move the mouse over the selection to return keyboard focus, then press Enter again.</p>
-	<div class='note'>Only crop selection has an Escape-to-cancel action. In ordinary Shift-assisted selection, finish with Enter; you can then close an unwanted snip with Esc.</div>
-
-	<a name='windows'></a><h2>Working with snip windows</h2>
-	<ul>
-	<li>Snips are borderless, always-on-top image windows. Drag the image with the left button to move it; dragging does not resize or recapture its contents.</li>
-	<li>The thin outer border is green for the active snip and blue for an inactive snip, with an inner white border. The decorative border adds 3 pixels on each side.</li>
-	<li>Clicking to drag a snip removes it from the auto-positioned group. Dropping it at the configured auto-position corner can add it back (see Auto-positioning).</li>
-	<li>Hiding a snip retains it in memory. Closing a snip destroys that window; save or copy it first if you need to keep the image.</li>
-	</ul>
-
-	<a name='menu'></a><h2>Context menu on an existing snip</h2>
-	<p>Right-click the desired snip. The top item shows its image width and height, excluding the decorative border.</p>
-	<table>
-	<tr><th>Command</th><th>What it does</th></tr>
-	<tr><td class='f'>SETTINGS | SNIP INFO</td><td>Show the image dimensions in the menu heading; choose it to open the border-preference settings dialog.</td></tr>
-	<tr><td class='f'>VIEW: Hide</td><td>Hide only this snip and rearrange the remaining auto-positioned snips. Does not change the global visibility flag.</td></tr>
-	<tr><td class='f'>VIEW: Hide All</td><td>Hide every snip and set the global visibility state to hidden. Repeating the command keeps them hidden.</td></tr>
-	<tr><td class='f'>VIEW: Show All</td><td>Show every snip, including individually hidden ones, and rearrange the auto-positioned group. Repeating the command keeps them shown.</td></tr>
-	<tr><td class='f'>POSITION: Cascade</td><td>Include this snip in the cascading group and select Cascade mode. If it is already participating in that mode, remove it from the group.</td></tr>
-	<tr><td class='f'>POSITION: Tile</td><td>Include this snip in the tiled group and select Tile mode. If it is already participating in that mode, remove it from the group.</td></tr>
-	<tr><td class='f'>EDIT: Crop</td><td>Select a subregion of this image and create a new snip from it, leaving the original intact.</td></tr>
-	<tr><td class='f'>COPY: Clipboard</td><td>Copy the image, including or excluding its border according to the saved preference (inverted while Shift is held).</td></tr>
-	<tr><td class='f'>SAVE: image file</td><td>Save an image file using the configured folder, format and quality. The menu caption shows the configured format.</td></tr>
-	<tr><td class='f'>Extension commands</td><td>Additional actions supplied by enabled extension scripts. Available commands depend on which extensions are included.</td></tr>
-	<tr><td class='f'>CLOSE: SNIP IMAGE</td><td>Close this snip. Esc with the snip focused does the same.</td></tr>
-	</table>
-
-	<a name='crop'></a><h2>Cropping an existing snip</h2>
-	<ol>
-	<li>Right-click the source snip and choose <b>EDIT: Crop</b>. Its image must be at least __MIN_RESIZE_WIDTH__ pixels wide by __MIN_RESIZE_HEIGHT__ pixels high.</li>
-	<li>The selection initially covers the source image, without its decorative border. Drag the selection edges or corners inward to choose the crop.</li>
-	<li>Use the mouse wheel over the selection to zoom in or back out to 1x. The selection stays movable and resizable; the label shows the selected source pixels. Everything inside the magnify border is captured; the border itself is not. Adjust <code>CropZoomFactor</code> in the script to change wheel sensitivity.</li>
-	<li>Use the width-by-height label's right-click options for exact source dimensions or Lock Ratio. Zoom out if a requested size cannot fit the selection frame at the current zoom.</li>
-	<li>Press <kbd>Enter</kbd> to create the cropped snip at its original pixel size, or <kbd>Esc</kbd> to cancel.</li>
-	</ol>
-	<p>The original snip stays unchanged and is held in place while cropping. Cropping creates another snip; it does not automatically copy to the clipboard or save a file.</p>
-
-	<a name='position'></a><h2>Auto-positioning, cascading and tiling</h2>
-	<p>Snips have individual auto-position membership, but share one layout mode: <b>Cascade</b> or <b>Tile</b>. Changing the mode for one member rearranges all visible members. A new snip starts outside the group, at its captured location.</p>
-	<h3>Joining and leaving the group</h3>
-	<ul>
-	<li>Use a POSITION menu command for one snip, or Ctrl+PrintScreen / Alt+PrintScreen to flag all snips and arrange the visible ones.</li>
-	<li>A POSITION checkmark indicates that the selected snip is participating in the current mode. Choosing the checked mode removes it from the group.</li>
-	<li>Left-dragging a snip first removes its membership. With <code>AutoPositionDrag := true</code>, dropping its relevant corner at or beyond <b>both</b> configured corner thresholds adds it back.  Basically a snip can be snapped to the configured corner to add it's flag for auto positioning.</li>
-	<li>With the shipped defaults, the target is the primary screen's <b>top-right</b> corner, inset 50 pixels: move the snip's right edge to that threshold or farther right, and its top edge to the threshold or higher.</li>
-	<li>Hidden snips do not consume layout space and are not moved by layout. Their membership is retained; showing all snips brings flagged ones back into the layout.</li>
-	<li>Closing a group member rearranges the remaining visible members. Closing a snip outside the group leaves the layout unchanged.</li>
-	</ul>
-	<h3>Cascade</h3>
-	<p>Visible members are ordered by their largest single dimension, <code>Max(width, height)</code>, descending. Larger-dimension snips are placed first, behind later snips, and successive windows are offset by the configured X and Y steps. Equal-size ties keep their existing order.</p>
-	<h3>Tile</h3>
-	<p>MaxRects packing arranges snips without overlapping their rectangles or scaling their images. Candidate layouts are ranked by <b>least area outside the available screen bounds</b> first, then <b>smallest square-bound side</b> (<code>Max(layout width, layout height)</code>), then smallest rectangular area.</p>
-	<p>This keeps a fully on-screen candidate ahead of an overflowing one, even if the overflowing one is more square. The search is heuristic, not a guarantee of the mathematically optimal packing. It uses fast MCode when available and an AutoHotkey fallback otherwise.</p>
-	<div class='warn'>Automatic layouts use the primary screen dimensions and configured offsets, not each monitor's taskbar work area. If the chosen tile layout extends off-screen at current image sizes, a warning is shown. Images are not automatically shrunk.</div>
-
-	<a name='settings'></a><h2>Settings and border preferences</h2>
-	<p>Choose <b>SETTINGS | SNIP INFO</b> in a snip's context menu to open Snip Settings. The <b>Border with ...</b> checkboxes set border inclusion for image-output actions such as copying, saving and extension output.</p>
-	<ul>
-	<li><b>Ok</b> accepts the checkbox choices and saves them in <code>Snipper.ini</code>. Existing settings are backed up to <code>Snipper.ini.bak</code>.</li>
-	<li><b>Cancel</b> or the settings window's close button restores the choices from when the dialog was opened.</li>
-	<li>Hold <kbd>Shift</kbd> while choosing an output command to invert its preference just for that operation.</li>
-	<li>The dialog also lists other menu commands. Border checkboxes do not affect viewing, positioning, cropping or closing; those actions do not export an image.</li>
-	</ul>
-	<p>These saved checkbox preferences are distinct from the source-code default variables below.</p>
-
-	<a name='files'></a><h2>Copying and saving images</h2>
-	<p>Clipboard capture gestures and COPY replace the clipboard image; they do not paste it automatically. Use the destination application's Paste command afterward. Output without borders uses the snip's stored image; bordered output includes the decorative window frame.</p>
-	<p>Clipboard failures display an error. If another application is using the clipboard, release it and retry. Copying an existing snip leaves its image intact.</p>
-	<p>SAVE creates the output folder if needed. Automatic filenames contain a timestamp and pixel dimensions, for example <code>2026_11_16 @ 19_30_45 (640x480).PNG</code>. Including borders adds 6 pixels to both dimensions.</p>
-	<div class='warn'>Snips are not automatically saved to disk or restored after the script exits or reloads. Save important images first. Automatic filenames have one-second precision; saving matching dimensions repeatedly within one second can reuse the same filename.</div>
-	<p>New snips are always shown and activated, even when existing snips are hidden. Creating a snip does not change the global visibility state; use Show All to reveal the existing hidden snips.</p>
-
-	<a name='defaults'></a><h2>Default setting variables</h2>
-	<p>Edit the <b>DEFAULT SETTING - VARIABLES</b> section near the top of the script, then restart or reload it to apply changes. Save needed snips before restarting. The values below are the shipped defaults, not a live settings display.</p>
-	<table>
-	<tr><th>Variable / default</th><th>Meaning</th></tr>
-	<tr><td class='f'><code>Settings_SavePath_Image</code><br><code>.\Snipper - Images\</code></td><td>Image output folder, resolved to a full path. Keep a trailing backslash; the script concatenates the folder and filename. Relative paths use the script's current working directory.</td></tr>
-	<tr><td class='f'><code>Settings_SavePath_Image_Ext := 'PNG'</code></td><td>Output image format. Supported extensions: BMP, DIB, RLE, JPG, JPEG, JPE, JFIF, GIF, TIF, TIFF and PNG. Changing this also changes the SAVE caption.</td></tr>
-	<tr><td class='f'><code>Settings_Image_Quality := 75</code></td><td>JPEG-family quality (JPG / JPEG / JPE / JFIF), from 0 to 100. Does not set PNG quality.</td></tr>
-	<tr><td class='f'><code>Settings_ToolWindow := false</code></td><td>Set true to make new snips tool windows, hiding their normal taskbar entries.</td></tr>
-	<tr><td class='f'><code>CropZoomFactor := 1.25</code></td><td>Crop zoom multiplier per wheel step. Use a value greater than 1; values closer to 1 make zooming less sensitive.</td></tr>
-	<tr><td class='f'><code>CropBorderColorOut := 'Black'</code><br><code>CropBorderColorIn := 'White'</code></td><td>Magnified crop border colors: a color name such as Red or Navy, or a 0xRRGGBB number. Unknown values use the default.</td></tr>
-	<tr><td class='f'><code>CropBorderSizeOut := 3</code><br><code>CropBorderSizeIn := 3</code></td><td>Magnified crop border ring widths in pixels (outer, inner, outer). 2 x Out + In must not exceed 10.</td></tr>
-	<tr><td class='f'><code>Cascade_X_Step := -20</code></td><td>Horizontal cascade step in pixels. Positive starts from the left; negative starts from the right. Successive snips move by this signed amount.</td></tr>
-	<tr><td class='f'><code>Cascade_Y_Step := +20</code></td><td>Vertical cascade step in pixels. Positive starts from the top; negative starts from the bottom. The X/Y signs also select the anchor corner for tiling and drag-to-position.</td></tr>
-	<tr><td class='f'><code>Position_X_Offset := -50</code></td><td>Horizontal inset from the selected primary-screen edge. Use a sign matching Cascade_X_Step: positive from the left, negative from the right.</td></tr>
-	<tr><td class='f'><code>Position_Y_Offset := +50</code></td><td>Vertical inset from the selected primary-screen edge. Use a sign matching Cascade_Y_Step: positive from the top, negative from the bottom.</td></tr>
-	<tr><td class='f'><code>AutoPositionMethod := 'Cascade'</code></td><td>Starting layout mode: 'Cascade' or 'Tile'. Menu commands and layout hotkeys can change it during the session.</td></tr>
-	<tr><td class='f'><code>AutoPositionDrag := true</code></td><td>Enable joining the layout group by dropping a snip at the configured corner. False disables this drag-end behavior; explicit POSITION commands and layout hotkeys still work.</td></tr>
-	</table>
-
-	<a name='extensions'></a><h2>Extensions</h2>
-	<p>Snipper supports additional actions through extension scripts loaded in its <code>#Include</code> section. Extensions register context-menu entries and can use the selected snip for additional output or workflows. Their output commands can receive the border preference, including the temporary Shift inversion.</p>
-	<p>Enable, disable or add the appropriate includes in the script and reload to change the available commands. Included extension files must be present. This guide describes the extension mechanism only; individual extension behavior is outside its scope.</p>
-
-	<a name='tips'></a><h2>Tips and limitations</h2>
-	<ul>
-	<li>Use Shift-assisted selection for precision; use Ctrl+Win+left-drag when you need both a floating reference and a clipboard copy.</li>
-	<li>Hide is reversible; Close is not. Use Shift+PrintScreen to recover hidden snips when none is available to right-click.</li>
-	<li>The show/hide hotkey follows one global flag, not the visibility of each snip. If you hid individual snips while the flag was still shown, the next toggle hides all; the following toggle shows all.</li>
-	<li>When all snips are hidden, use the global hotkeys; F1 requires a focused snip. Help can be resized, scrolled and navigated with the Contents links. Esc or its close button hides help without closing a snip.</li>
-	<li>Snips are static image references, not live views or an annotation editor. Moving the original application does not update an existing snip.</li>
-	</ul>
-	</div>
-	</body>
-	</html>
+		<html>
+		<head>
+		<meta http-equiv='X-UA-Compatible' content='IE=edge'>
+		<title>Snipper - Help</title>
+		<style>
+		body { font-family: 'Segoe UI', Tahoma, sans-serif; font-size: 10pt; color: #222; background: #f4f6f9; margin: 0; padding: 0; }
+		.banner { background: #1f4e79; color: #fff; padding: 18px 28px; }
+		.banner h1 { margin: 0; font-size: 22pt; font-weight: normal; }
+		.banner p { margin: 4px 0 0 0; color: #cfe2f3; }
+		.page { padding: 8px 28px 28px 28px; }
+		h2 { color: #1f4e79; font-size: 14pt; border-bottom: 2px solid #9fc5e8; padding-bottom: 3px; margin: 26px 0 10px 0; }
+		h3 { color: #2e75b6; font-size: 11pt; margin: 16px 0 4px 0; }
+		p { margin: 6px 0; line-height: 1.4; }
+		ul, ol { margin: 6px 0 6px 0; padding-left: 26px; line-height: 1.5; }
+		table { border-collapse: collapse; width: 100%; margin: 6px 0; background: #fff; }
+		th { background: #2e75b6; color: #fff; text-align: left; padding: 5px 10px; }
+		td { padding: 5px 10px; border-bottom: 1px solid #dde5ee; vertical-align: top; line-height: 1.35; }
+		td.f { width: 31%; font-weight: bold; color: #1f4e79; background: #eef4fb; }
+		kbd { font-family: Consolas, monospace; background: #fff; border: 1px solid #9aa9b8; border-bottom: 2px solid #9aa9b8; padding: 0 5px; color: #000; }
+		code, pre { font-family: Consolas, monospace; background: #fff4d6; color: #7a3e00; }
+		code { padding: 0 3px; }
+		pre { padding: 8px 12px; border-left: 4px solid #e0a800; margin: 8px 0; }
+		.note { background: #e7f4e4; border-left: 4px solid #5cb85c; padding: 7px 12px; margin: 10px 0; }
+		.warn { background: #fdeaea; border-left: 4px solid #d9534f; padding: 7px 12px; margin: 10px 0; }
+		.toc { background: #fff; border: 1px solid #c9d6e4; padding: 8px 16px; margin: 14px 0; }
+		.toc a { display: inline-block; margin: 3px 14px 3px 0; color: #1f4e79; text-decoration: none; }
+		.toc a:hover { text-decoration: underline; }
+		a { color: #1f4e79; }
+		</style>
+		</head>
+		<body>
+		<div class='banner'>
+		<h1>Snipper</h1>
+		<p>Capture screen regions, keep image references on top, and arrange, crop, copy or save your snips.</p>
+		</div>
+		<div class='page'>
+		<div class='toc'><b>Contents:</b><br>
+		<a href='#quick'>Quick start</a> <a href='#keys'>Hotkeys</a> <a href='#capture'>Creating a snip</a>
+		<a href='#selection'>Shift-drag / selection options</a> <a href='#windows'>Snip windows</a>
+		<a href='#menu'>Snip context menu</a> <a href='#crop'>Cropping</a> <a href='#position'>Auto-positioning</a>
+		<a href='#settings'>Settings and borders</a> <a href='#files'>Copying and saving</a>
+		<a href='#defaults'>Default variables</a> <a href='#extensions'>Extensions</a> <a href='#tips'>Tips and limitations</a>
+		</div>
+		
+		<a name='quick'></a><h2>Quick start</h2>
+		<ol>
+		<li>Hold <kbd>Win</kbd>, press and hold the <b>left mouse button</b>, and drag around the screen region you want.</li>
+		<li>Release the left button to create an always-on-top image window.</li>
+		<li>Drag the snip to move it. Double-click to switch between the full image and a thumbnail. Right-click it for its context menu.</li>
+		<li>Press <kbd>F1</kbd> with a snip focused to open this help. Press <kbd>Esc</kbd> with a snip focused to close that snip.</li>
+		</ol>
+		<div class='note'>For precise selection, hold <kbd>Shift</kbd> when releasing the initial drag. Adjust the selection before pressing <kbd>Enter</kbd> to capture it.</div>
+		
+		<a name='keys'></a><h2>Hotkeys</h2>
+		<table>
+		<tr><th>Hotkey / gesture</th><th>What it does</th></tr>
+		<tr><td class='f'><kbd>Win</kbd> + left-drag</td><td>Capture a region into a snip window. Does not change the clipboard.</td></tr>
+		<tr><td class='f'><kbd>Win</kbd>+<kbd>Ctrl</kbd> + left-drag</td><td>Create a snip window and copy the captured image to the clipboard.</td></tr>
+		<tr><td class='f'><kbd>Win</kbd>+<kbd>Alt</kbd> + left-drag</td><td>Copy the captured image to the clipboard without creating a snip window.</td></tr>
+		<tr><td class='f'><kbd>Shift</kbd> at drag release</td><td>Keep the selection open for precise adjustment. Works with all three capture gestures.</td></tr>
+		<tr><td class='f'><kbd>Shift</kbd>+<kbd>PrintScreen</kbd></td><td>Toggle showing or hiding all snips.</td></tr>
+		<tr><td class='f'><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>PrintScreen</kbd></td><td>Thumbnail all snips, or restore all when every snip is already a thumbnail.</td></tr>
+		<tr><td class='f'><kbd>Ctrl</kbd>+<kbd>PrintScreen</kbd></td><td>Select Cascade mode, flag all snips for auto-positioning, and arrange the visible ones.</td></tr>
+		<tr><td class='f'><kbd>Alt</kbd>+<kbd>PrintScreen</kbd></td><td>Select Tile mode, flag all snips for auto-positioning, and arrange the visible ones.</td></tr>
+		<tr><td class='f'>Right-click a snip</td><td>Open that snip's context menu.</td></tr>
+		<tr><td class='f'>Double-click a snip / thumbnail</td><td>Toggle that image between full size and thumbnail, just like VIEW: Thumbnail. Retains auto-position membership and rearranges the flagged group when applicable. Disabled during crop selection.</td></tr>
+		<tr><td class='f'><kbd>F1</kbd> / <kbd>Esc</kbd> on a snip</td><td>Open this help / close the focused snip. These shortcuts are disabled during crop selection.</td></tr>
+		<tr><td class='f'><kbd>Enter</kbd> in advanced selection</td><td>Finish adjusting the selection and capture it. Return focus to the selection if needed.</td></tr>
+		<tr><td class='f'>Arrows / <kbd>Ctrl</kbd>+arrows / <kbd>Alt</kbd>+arrows</td><td>Move the selection / resize its top-left edge / resize its bottom-right edge. Hold Shift for 5 pixels instead of 1. Works in advanced and crop selection, including magnification; increments are captured pixels.</td></tr>
+		<tr><td class='f'><kbd>Esc</kbd> in crop selection</td><td>Cancel cropping; keep the original snip.</td></tr>
+		<tr><td class='f'><kbd>Shift</kbd> when choosing an output command</td><td>Temporarily invert its saved border-inclusion preference; does not change the saved setting.</td></tr>
+		</table>
+		
+		<a name='capture'></a><h2>Creating a snip</h2>
+		<p>Start any capture gesture at one corner of the desired region, drag in any direction, then release the left mouse button. The colored overlay outlines the area; the width-by-height label reports its dimensions in pixels.</p>
+		<p>A normal capture completes immediately on release. Both dimensions must exceed 8 pixels. The initial capture contains screen pixels, not Snipper's decorative window border. Existing windows covering the target area can appear in the capture.</p>
+		<p>The dimension label is normally shown when the selection is larger than 60 by 35 pixels. Holding <kbd>Shift</kbd> requests the label even for smaller selections.</p>
+		
+		<a name='selection'></a><h2>Shift-drag and the selection options dialog</h2>
+		<p><b>Hold Shift during the initial drag</b> to enter advanced selection. While Shift is held, the selection stays at least __MIN_RESIZE_WIDTH__ pixels wide by __MIN_RESIZE_HEIGHT__ pixels high. Release the mouse button to enter adjustment mode, then release Shift, drag an edge or corner to resize the selection, drag the center dimensions to move the entire area, and press <kbd>Enter</kbd> to finish. Cropping remains limited by its source.</p>
+		<p>While adjusting, <b>right-click directly on the width-by-height label</b> to open the selection options dialog. This is the creation-time context action; it is different from the context menu on an existing snip.</p>
+		<table>
+		<tr><th>Option</th><th>How to use it</th></tr>
+		<tr><td class='f'>Width / Height</td><td>Enter the desired dimensions in pixels. Fill in both values before choosing Apply or Ok.</td></tr>
+		<tr><td class='f'>Lock Ratio</td><td>Lock the current width-to-height ratio while resizing. Applying new dimensions with this checked sets the ratio to those dimensions. Square brackets around the dimension label indicate a locked ratio.</td></tr>
+		<tr><td class='f'>Display W x H</td><td>Choose whether to display the dimension label normally. Shift can still request the label. This choice is remembered for the current script session.</td></tr>
+		<tr><td class='f'>Apply</td><td>Apply the entered size and leave the dialog open.</td></tr>
+		<tr><td class='f'>Ok</td><td>Apply the size and hide the dialog. This does not finish capturing: return to the selection and press Enter.</td></tr>
+		<tr><td class='f'>Cancel</td><td>Hide the options dialog without applying the current edits. Previously applied sizes are not undone, and the selection remains open.</td></tr>
+		</table>
+		<p>The overlay is normally lime while active and red while inactive. If Enter does not finish selection after using the dialog or another application, move the mouse over the selection to return keyboard focus, then press Enter again.</p>
+		<div class='note'>Only crop selection has an Escape-to-cancel action. In ordinary Shift-assisted selection, finish with Enter; you can then close an unwanted snip with Esc.</div>
+		
+		<a name='windows'></a><h2>Working with snip windows</h2>
+		<ul>
+		<li>Snips are borderless, always-on-top image windows. Drag the image with the left button to move it; dragging does not resize or recapture its contents.</li>
+		<li>The thin outer border is green for the active snip and blue for an inactive snip, with an inner white border. The decorative border adds 3 pixels on each side.</li>
+		<li>Clicking to drag a snip removes it from the auto-positioned group. Dropping it at the configured auto-position corner can add it back (see Auto-positioning). A stationary double-click instead toggles its thumbnail and retains the membership it had before the first click.</li>
+		<li>Hiding a snip retains it in memory. Closing a snip destroys that window; save or copy it first if you need to keep the image.</li>
+		</ul>
+		
+		<a name='menu'></a><h2>Context menu on an existing snip</h2>
+		<p>Right-click the desired snip. The top item shows its image width and height, excluding the decorative border.</p>
+		<table>
+		<tr><th>Command</th><th>What it does</th></tr>
+		<tr><td class='f'>SETTINGS | SNIP INFO</td><td>Show the image dimensions in the menu heading; choose it to open the border-preference settings dialog.</td></tr>
+		<tr><td class='f'>VIEW: Hide</td><td>Hide only this snip and rearrange the remaining auto-positioned snips. Does not change the global visibility flag.</td></tr>
+		<tr><td class='f'>VIEW: Hide All</td><td>Hide every snip and set the global visibility state to hidden. Repeating the command keeps them hidden.</td></tr>
+		<tr><td class='f'>VIEW: Show All</td><td>Show every snip, including individually hidden ones, and rearrange the auto-positioned group. Repeating the command keeps them shown.</td></tr>
+		<tr><td class='f'>VIEW: Thumbnail</td><td>Toggle this snip's thumbnail. A checkmark indicates that the thumbnail is displayed.</td></tr>
+		<tr><td class='f'>POSITION: Cascade</td><td>Include this snip in the cascading group and select Cascade mode. If it is already participating in that mode, remove it from the group.</td></tr>
+		<tr><td class='f'>POSITION: Tile</td><td>Include this snip in the tiled group and select Tile mode. If it is already participating in that mode, remove it from the group.</td></tr>
+		<tr><td class='f'>EDIT: Crop</td><td>Select a subregion of this image and create a new snip from it, leaving the original intact.</td></tr>
+		<tr><td class='f'>COPY: Clipboard</td><td>Copy the image, including or excluding its border according to the saved preference (inverted while Shift is held).</td></tr>
+		<tr><td class='f'>SAVE: image file</td><td>Save an image file using the configured folder, format and quality. The menu caption shows the configured format.</td></tr>
+		<tr><td class='f'>Extension commands</td><td>Additional actions supplied by enabled extension scripts. Available commands depend on which extensions are included.</td></tr>
+		<tr><td class='f'>CLOSE: SNIP IMAGE</td><td>Close this snip. Esc with the snip focused does the same.</td></tr>
+		</table>
+		<p>Double-click a snip or thumbnail to toggle between the full image and its thumbnail, just like VIEW: Thumbnail. Thumbnails use a centered, scaled crop at the configured size, including when the original is smaller. Four outward-pointing corner arrows identify thumbnails, with a white center and black outline by default for visibility on light and dark backgrounds. Set <code>ThumbArrowSize := 0</code> to disable them. They are created on demand and cached until the snip closes. They can be moved, hidden, tiled or cascaded, but cannot be cropped. Copy and save use the original image without thumbnail arrows. Thumbnail toggling is unavailable during crop selection.</p>
+		<p>If a thumbnail would extend off-screen, it moves inside the nearest monitor's configured margins, fitting entirely when possible. A thumbnail fully visible across monitors stays in place. Restoring centers the original on the thumbnail; if the center is off-screen, it moves inside the nearest monitor's margins. Layout membership is retained: toggling a flagged snip rearranges the visible auto-positioned group, so its final position follows the current layout. Hidden snips retain their membership but are not arranged until shown.</p>
+		
+		<a name='crop'></a><h2>Cropping an existing snip</h2>
+		<ol>
+		<li>Right-click the source snip and choose <b>EDIT: Crop</b>. Its image must be at least __MIN_RESIZE_WIDTH__ pixels wide by __MIN_RESIZE_HEIGHT__ pixels high.</li>
+		<li>The selection initially covers the source image, without its decorative border. Drag the selection edges or corners inward to choose the crop.</li>
+		<li>Use the mouse wheel over the selection to zoom in or back out to 1x. The selection stays movable and resizable; the label shows the selected source pixels. Everything inside the magnify border is captured; the border itself is not. Adjust <code>CropZoomFactor</code> in the script to change wheel sensitivity.</li>
+		<li>Use the width-by-height label's right-click options for exact source dimensions or Lock Ratio. Zoom out if a requested size cannot fit the selection frame at the current zoom.</li>
+		<li>Press <kbd>Enter</kbd> to create the cropped snip at its original pixel size, or <kbd>Esc</kbd> to cancel.</li>
+		</ol>
+		<p>The original snip stays unchanged and is held in place while cropping. Cropping creates another snip; it does not automatically copy to the clipboard or save a file.</p>
+		
+		<a name='position'></a><h2>Auto-positioning, cascading and tiling</h2>
+		<p>Snips have individual auto-position membership, but share one layout mode: <b>Cascade</b> or <b>Tile</b>. Changing the mode for one member rearranges all visible members. A new snip starts outside the group, at its captured location.</p>
+		<h3>Joining and leaving the group</h3>
+		<ul>
+		<li>Use a POSITION menu command for one snip, or Ctrl+PrintScreen / Alt+PrintScreen to flag all snips and arrange the visible ones.</li>
+		<li>A POSITION checkmark indicates that the selected snip is participating in the current mode. Choosing the checked mode removes it from the group.</li>
+		<li>Left-dragging a snip first removes its membership. With <code>AutoPositionDrag := true</code>, dropping its relevant corner at or beyond <b>both</b> configured corner thresholds adds it back.  Basically a snip can be snapped to the configured corner to add it's flag for auto positioning.</li>
+		<li>The target is the configured corner of the primary screen, inset by the corresponding margins. For example, at the top-right corner, move the snip's right edge to the right margin or farther right, and its top edge to the top margin or higher.</li>
+		<li>Hidden snips do not consume layout space and are not moved by layout. Their membership is retained; showing all snips brings flagged ones back into the layout.</li>
+		<li>Closing a group member rearranges the remaining visible members. Closing a snip outside the group leaves the layout unchanged.</li>
+		</ul>
+		<h3>Cascade</h3>
+		<p>Visible members are ordered by their largest single dimension, <code>Max(width, height)</code>, descending. Larger-dimension snips are placed first, behind later snips, and successive windows are offset by the configured X and Y steps. Equal-size ties keep their existing order.</p>
+		<h3>Tile</h3>
+		<p>MaxRects packing arranges snips without overlapping their rectangles or scaling their images. Candidate layouts are ranked by <b>least area outside the available screen bounds</b> first, then <b>smallest square-bound side</b> (<code>Max(layout width, layout height)</code>), then smallest rectangular area.</p>
+		<p>This keeps a candidate within the margins ahead of an overflowing one, even if the overflowing one is more square. The search is heuristic, not a guarantee of the mathematically optimal packing. It uses fast MCode when available and an AutoHotkey fallback otherwise.</p>
+		<div class='warn'>Automatic layouts use the primary screen dimensions and configured margins, not the taskbar work area. Cascade and Tile warn if snips extend beyond the margins; images are not automatically shrunk. Manual dragging and new snip creation are not confined to the margins, though dragging to the configured corner can enable auto-positioning.</div>
+		
+		<a name='settings'></a><h2>Settings and border preferences</h2>
+		<p>Choose <b>SETTINGS | SNIP INFO</b> in a snip's context menu to open Snip Settings. The <b>Border with ...</b> checkboxes set border inclusion for image-output actions such as copying, saving and extension output.</p>
+		<ul>
+		<li><b>Ok</b> accepts the checkbox choices and saves them in <code>Snipper.ini</code>. Existing settings are backed up to <code>Snipper.ini.bak</code>.</li>
+		<li><b>Cancel</b> or the settings window's close button restores the choices from when the dialog was opened.</li>
+		<li>Hold <kbd>Shift</kbd> while choosing an output command to invert its preference just for that operation.</li>
+		<li>The dialog also lists other menu commands. Border checkboxes do not affect viewing, positioning, cropping or closing; those actions do not export an image.</li>
+		</ul>
+		<p>These saved checkbox preferences are distinct from the source-code default variables below.</p>
+		
+		<a name='files'></a><h2>Copying and saving images</h2>
+		<p>Clipboard capture gestures and COPY replace the clipboard image; they do not paste it automatically. Use the destination application's Paste command afterward. Output without borders uses the snip's stored image; bordered output includes the decorative window frame.</p>
+		<p>Clipboard failures display an error. If another application is using the clipboard, release it and retry. Copying an existing snip leaves its image intact.</p>
+		<p>SAVE creates the output folder if needed. Automatic filenames contain a timestamp and pixel dimensions, for example <code>2026_11_16 @ 19_30_45 (640x480).PNG</code>. Including borders adds 6 pixels to both dimensions.</p>
+		<div class='warn'>Snips are not automatically saved to disk or restored after the script exits or reloads. Save important images first. Automatic filenames have one-second precision; saving matching dimensions repeatedly within one second can reuse the same filename.</div>
+		<p>New snips are always shown and activated, even when existing snips are hidden. Creating a snip does not change the global visibility state; use Show All to reveal the existing hidden snips.</p>
+		
+		<a name='defaults'></a><h2>Default setting variables</h2>
+		<p>Edit the <b>DEFAULT SETTING - VARIABLES</b> section near the top of the script, then restart or reload it to apply changes. Save needed snips before restarting. The values below are the shipped defaults, not a live settings display.</p>
+		<table>
+		<tr><th>Variable / default</th><th>Meaning</th></tr>
+		<tr><td class='f'><code>Settings_SavePath_Image</code><br><code>.\Snipper - Images\</code></td><td>Image output folder, resolved to a full path. Keep a trailing backslash; the script concatenates the folder and filename. Relative paths use the script's current working directory.</td></tr>
+		<tr><td class='f'><code>Settings_SavePath_Image_Ext := 'PNG'</code></td><td>Output image format. Supported extensions: BMP, DIB, RLE, JPG, JPEG, JPE, JFIF, GIF, TIF, TIFF and PNG. Changing this also changes the SAVE caption.</td></tr>
+		<tr><td class='f'><code>Settings_Image_Quality := 75</code></td><td>JPEG-family quality (JPG / JPEG / JPE / JFIF), from 0 to 100. Does not set PNG quality.</td></tr>
+		<tr><td class='f'><code>Settings_ToolWindow := false</code></td><td>Set true to make new snips tool windows, hiding their normal taskbar entries.</td></tr>
+		<tr><td class='f'><code>ThumbWidth := 100, ThumbHeight := 200</code></td><td>Thumbnail image width and height in pixels; both must be positive integers.</td></tr>
+		<tr><td class='f'><code>ThumbArrowSize := 30</code><br><code>ThumbArrowBold := 2</code></td><td>Corner arrow width/height and thickness of each Out/In/Out layer in pixels. Total thickness is 3 x Bold (Bold 2 gives 6 pixels). Size must be a nonnegative integer; 0 disables arrows. When enabled, Bold must be positive, Size must exceed 3 x Bold + 2, and twice Size must fit within both thumbnail dimensions. Arrows are inset to avoid clipped strokes and are cached with the thumbnail.</td></tr>
+		<tr><td class='f'><code>ThumbArrowColorOut := 'Black'</code><br><code>ThumbArrowColorIn := 'White'</code></td><td>Arrow outline and center colors: a color name such as Red or Navy, or a 0xRRGGBB number. Unknown values use the corresponding default, matching crop-border color handling.</td></tr>
+		<tr><td class='f'><code>CropZoomFactor := 1.25</code></td><td>Crop zoom multiplier per wheel step. Use a value greater than 1; values closer to 1 make zooming less sensitive.</td></tr>
+		<tr><td class='f'><code>CropBorderColorOut := 'Black'</code><br><code>CropBorderColorIn := 'White'</code></td><td>Magnified crop border colors: a color name such as Red or Navy, or a 0xRRGGBB number. Unknown values use the default.</td></tr>
+		<tr><td class='f'><code>CropBorderSizeOut := 3</code><br><code>CropBorderSizeIn := 3</code></td><td>Magnified crop border ring widths in pixels (outer, inner, outer). 2 x Out + In must not exceed 10.</td></tr>
+		<tr><td class='f'><code>MarginTop := 20, MarginBottom := 80</code><br><code>MarginRight := 20, MarginLeft := 20</code></td><td>Insets in pixels used by automatic positioning. Margins must be nonnegative integers and leave a nonempty area on the relevant screen.</td></tr>
+		<tr><td class='f'><code>AutoPositionLocation := 'TopRight'</code></td><td>Corner used for Cascade, Tile and drag-to-position: 'TopLeft', 'TopRight', 'BottomRight' or 'BottomLeft'.</td></tr>
+		<tr><td class='f'><code>Cascade_X_Step := 40</code><br><code>Cascade_Y_Step := 40</code></td><td>Horizontal and vertical distances in pixels between successive cascaded snips, measured away from the selected corner. Both must be positive integers.</td></tr>
+		<tr><td class='f'><code>AutoPositionMethod := 'Cascade'</code></td><td>Starting layout mode: 'Cascade' or 'Tile'. Menu commands and layout hotkeys can change it during the session.</td></tr>
+		<tr><td class='f'><code>AutoPositionDrag := true</code></td><td>Enable joining the layout group by dropping a snip at the configured corner. False disables this drag-end behavior; explicit POSITION commands and layout hotkeys still work.</td></tr>
+		</table>
+		
+		<a name='extensions'></a><h2>Extensions</h2>
+		<p>Snipper supports additional actions through extension scripts loaded in its <code>#Include</code> section. Extensions register context-menu entries and can use the selected snip for additional output or workflows. Their output commands can receive the border preference, including the temporary Shift inversion.</p>
+		<p>Enable, disable or add the appropriate includes in the script and reload to change the available commands. Included extension files must be present. This guide describes the extension mechanism only; individual extension behavior is outside its scope.</p>
+		
+		<a name='tips'></a><h2>Tips and limitations</h2>
+		<ul>
+		<li>Use Shift-assisted selection for precision; use Ctrl+Win+left-drag when you need both a floating reference and a clipboard copy.</li>
+		<li>Hide is reversible; Close is not. Use Shift+PrintScreen to recover hidden snips when none is available to right-click.</li>
+		<li>The show/hide hotkey follows one global flag, not the visibility of each snip. If you hid individual snips while the flag was still shown, the next toggle hides all; the following toggle shows all.</li>
+		<li>When all snips are hidden, use the global hotkeys; F1 requires a focused snip. Help can be resized, scrolled and navigated with the Contents links. Esc or its close button hides help without closing a snip.</li>
+		<li>Snips are static image references, not live views or an annotation editor. Moving the original application does not update an existing snip.</li>
+		</ul>
+		</div>
+		</body>
+		</html>
 	)"
 	HelpHtml := StrReplace(HelpHtml, '__MIN_RESIZE_WIDTH__', MinResizeWidth)
 	HelpHtml := StrReplace(HelpHtml, '__MIN_RESIZE_HEIGHT__', MinResizeHeight)
@@ -496,7 +536,25 @@ ShowSnipperHelp()
 	}
 }
 ;}
-;{ Tile and Cascade Snips Functions 
+;{ Tile and Cascade Snips Functions
+PositionBounds(Left, Top, Right, Bottom)
+{
+	For Margin in [MarginTop, MarginBottom, MarginRight, MarginLeft]
+		If !IsInteger(Margin) or Margin < 0
+			Throw ValueError('The positioning margins must be nonnegative integers.')
+	If !IsInteger(Cascade_X_Step) or Cascade_X_Step <= 0 or !IsInteger(Cascade_Y_Step) or Cascade_Y_Step <= 0
+		Throw ValueError('Cascade_X_Step and Cascade_Y_Step must be positive integers.')
+	If AutoPositionLocation != 'TopLeft' and AutoPositionLocation != 'TopRight'
+		and AutoPositionLocation != 'BottomRight' and AutoPositionLocation != 'BottomLeft'
+		Throw ValueError('AutoPositionLocation must be TopLeft, TopRight, BottomRight, or BottomLeft.')
+	Left += MarginLeft, Top += MarginTop, Right -= MarginRight, Bottom -= MarginBottom
+	If Left >= Right or Top >= Bottom
+		Throw ValueError('The positioning margins leave no available space on the selected screen.')
+	Return { L: Left, T: Top, R: Right, B: Bottom
+		, FromRight: AutoPositionLocation = 'TopRight' or AutoPositionLocation = 'BottomRight'
+		, FromBottom: AutoPositionLocation = 'BottomLeft' or AutoPositionLocation = 'BottomRight' }
+}
+
 PositionSnips(Method, Snip?)
 {
 	Global AutoPositionMethod
@@ -536,17 +594,20 @@ CollectFlaggedSnips(Method)
 CascadeFlaggedSnips(KeepActive := 0)
 {
 	Snips := CollectFlaggedSnips('Cascade')
-	Cascade_X := Position_X_Offset, Cascade_Y := Position_Y_Offset
-	Moves := []
+	Bounds := PositionBounds(0, 0, A_ScreenWidth, A_ScreenHeight)
+	Cascade_X := 0, Cascade_Y := 0, Overflow := false, Moves := []
 	For Snip in Snips
 	{
-		X := (Cascade_X_Step < 0 ? A_ScreenWidth - Snip.W : 0) + Cascade_X
-		Y := (Cascade_Y_Step < 0 ? A_ScreenHeight - Snip.H : 0) + Cascade_Y
+		X := Bounds.FromRight ? Bounds.R - Snip.W - Cascade_X : Bounds.L + Cascade_X
+		Y := Bounds.FromBottom ? Bounds.B - Snip.H - Cascade_Y : Bounds.T + Cascade_Y
+		Overflow := Overflow or X < Bounds.L or Y < Bounds.T or X + Snip.W > Bounds.R or Y + Snip.H > Bounds.B
 		Moves.Push({ Hwnd: Snip.Hwnd, X: X, Y: Y })
 		Cascade_X += Cascade_X_Step
 		Cascade_Y += Cascade_Y_Step
 	}
 	MoveSnips(Moves, KeepActive)
+	If Overflow
+		MsgBox('Some snips extend beyond the configured margins.', 'Cascade Snips', 0x40000)
 }
 
 TileFlaggedSnips(KeepActive := 0)
@@ -559,19 +620,19 @@ TileFlaggedSnips(KeepActive := 0)
 		Return
 	}
 
-	AvailableW := Max(1, A_ScreenWidth + (Cascade_X_Step < 0 ? Position_X_Offset : -Position_X_Offset))
-	AvailableH := Max(1, A_ScreenHeight + (Cascade_Y_Step < 0 ? Position_Y_Offset : -Position_Y_Offset))
+	Bounds := PositionBounds(0, 0, A_ScreenWidth, A_ScreenHeight)
+	AvailableW := Bounds.R - Bounds.L, AvailableH := Bounds.B - Bounds.T
 	Layout := TileSnipsMaxRects(Snips, AvailableW, AvailableH)
 	Moves := []
 	For Snip in Layout.Snips
 	{
-		X := Cascade_X_Step < 0 ? A_ScreenWidth + Position_X_Offset - Snip.X - Snip.W : Position_X_Offset + Snip.X
-		Y := Cascade_Y_Step < 0 ? A_ScreenHeight + Position_Y_Offset - Snip.Y - Snip.H : Position_Y_Offset + Snip.Y
+		X := Bounds.FromRight ? Bounds.R - Snip.X - Snip.W : Bounds.L + Snip.X
+		Y := Bounds.FromBottom ? Bounds.B - Snip.Y - Snip.H : Bounds.T + Snip.Y
 		Moves.Push({ Hwnd: Snip.Hwnd, X: X, Y: Y })
 	}
 	MoveSnips(Moves, KeepActive)
 	If Layout.W > AvailableW or Layout.H > AvailableH
-		MsgBox('Some snips extend beyond the primary screen at their current sizes.', 'Tile Snips', 0x40000)
+		MsgBox('Some snips extend beyond the configured margins.', 'Tile Snips', 0x40000)
 }
 
 RepositionFlaggedSnips(KeepActive := 0)
@@ -993,17 +1054,28 @@ ContextSnipMenu_Handler(ItemName, ItemPos, MyMenu)
 	Switch ItemPos
 	{
 		Case 1: WinGetPos(&X, &Y, &W, &H, 'A'), SettingsDialog({ X: X, Y: Y, W: W, H: H })																		; Settings
+		; 2 ---------
+		; 3 ---------
+		; View
 		Case 4: guiSnips[CurrentHwnd].GuiObj.Hide(), RepositionFlaggedSnips()																					; View: Hide
 		Case 5: SetSnipsVisible(false)																															; View: Hide All
 		Case 6: SetSnipsVisible(true)																															; View: Show All
-		Case 8: PositionSnips('Cascade', guiSnips[CurrentHwnd]) 																									; Position: Cascade
-		Case 9: PositionSnips('Tile', guiSnips[CurrentHwnd]) 																										; Position: Tile
-		Case 11: CropSnip(CurrentHwnd)																															; Edit: Crop
-		Case 13: Snip2Clipboard(Borders := Inverse ^ guiSettings.Check.13.Value)																				; Copy: Clipboard
-		Case 15: Snip2File(Borders := Inverse ^ guiSettings.Check.15.Value, Settings_SavePath_Image, , Settings_SavePath_Image_Ext, , Settings_Image_Quality)	; Save: File
+		Case 7: ToggleSnipThumbnail(CurrentHwnd)
+		; 8 ---------
+		; Position
+		Case 9: PositionSnips('Cascade', guiSnips[CurrentHwnd]) 																									; Position: Cascade
+		Case 10: PositionSnips('Tile', guiSnips[CurrentHwnd]) 																									; Position: Tile
+		; 11 ---------
+		; Edit
+		Case 12: CropSnip(CurrentHwnd)																															; Edit: Crop
+		; 13 ---------
+		; Copy
+		Case 14: Snip2Clipboard(Borders := Inverse ^ guiSettings.Check.14.Value)																				; Copy: Clipboard
+		; 15 ---------
+		; Save
+		Case 16: Snip2File(Borders := Inverse ^ guiSettings.Check.16.Value, Settings_SavePath_Image, , Settings_SavePath_Image_Ext, , Settings_Image_Quality)	; Save: File
 		Case ContextSnipMenuData.Length: CloseSnip() 																											; Close
 	}
-
 }
 
 UpdateContextMenuCheckmarks(Hwnd)
@@ -1012,6 +1084,10 @@ UpdateContextMenuCheckmarks(Hwnd)
 		Return
 	guiSnip := guiSnips[Hwnd]
 	IsAutoPos := guiSnip.HasProp('Auto_Position') and guiSnip.Auto_Position
+	If guiSnip.Thumbnail
+		ContextSnipMenu.Check('VIEW:  Thumbnail'), ContextSnipMenu.Disable('EDIT:  Crop')
+	Else
+		ContextSnipMenu.Uncheck('VIEW:  Thumbnail'), ContextSnipMenu.Enable('EDIT:  Crop')
 
 	If IsAutoPos and AutoPositionMethod = 'Cascade'
 		ContextSnipMenu.Check('POSITION:  Cascade')
@@ -1023,6 +1099,7 @@ UpdateContextMenuCheckmarks(Hwnd)
 	Else
 		ContextSnipMenu.Uncheck('POSITION:  Tile')
 }
+
 ;}
 ;{ Settings Dialog
 SettingsDialog(Area)
@@ -1685,19 +1762,16 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 		{
 			WinGetPos(&X, &Y, &W, &H, 'ahk_id ' hwnd)
 
-			; Calculate which corner to check based on step signs
-			; Positive step = left/top, Negative step = right/bottom
-			CheckX := Cascade_X_Step < 0 ? X + W : X  ; Use right edge if cascading from right, left edge if cascading from left
-			CheckY := Cascade_Y_Step < 0 ? Y + H : Y  ; Use bottom edge if cascading from bottom, top edge if cascading from top
-
-			; Calculate the target cascade corner position
-			TargetX := (Cascade_X_Step < 0 ? A_ScreenWidth : 0) + Position_X_Offset
-			TargetY := (Cascade_Y_Step < 0 ? A_ScreenHeight : 0) + Position_Y_Offset
+			PosBounds := PositionBounds(0, 0, A_ScreenWidth, A_ScreenHeight)
+			CheckX := PosBounds.FromRight ? X + W : X
+			CheckY := PosBounds.FromBottom ? Y + H : Y
+			TargetX := PosBounds.FromRight ? PosBounds.R : PosBounds.L
+			TargetY := PosBounds.FromBottom ? PosBounds.B : PosBounds.T
 
 			; Flag as Auto_Position if snip corner is at or beyond the cascade corner
 			; (toward the screen edge, or even off-screen)
-			If (Cascade_X_Step < 0 ? CheckX >= TargetX : CheckX <= TargetX)
-				and (Cascade_Y_Step < 0 ? CheckY >= TargetY : CheckY <= TargetY)
+			If (PosBounds.FromRight ? CheckX >= TargetX : CheckX <= TargetX)
+				and (PosBounds.FromBottom ? CheckY >= TargetY : CheckY <= TargetY)
 			{
 				guiSnips[hwnd].Auto_Position := true
 			}
@@ -1766,16 +1840,25 @@ SelectScreenRegion(Key, Color := 'Lime', Color_Inactive := 'Red', Transparent :=
 }
 ;}
 ;{ Crop selection geometry
+ResolveImageColor(Value, Default)
+{
+	Static ColorTable := Map('Black', 0x000000, 'White', 0xFFFFFF, 'Red', 0xFF0000, 'Lime', 0x00FF00, 'Green', 0x008000
+		, 'Blue', 0x0000FF, 'Yellow', 0xFFFF00, 'Cyan', 0x00FFFF, 'Aqua', 0x00FFFF, 'Magenta', 0xFF00FF
+		, 'Fuchsia', 0xFF00FF, 'Orange', 0xFFA500, 'Purple', 0x800080, 'Pink', 0xFFC0CB, 'Brown', 0xA52A2A
+		, 'Maroon', 0x800000, 'Navy', 0x000080, 'Olive', 0x808000, 'Teal', 0x008080, 'Silver', 0xC0C0C0
+		, 'Gray', 0x808080, 'Grey', 0x808080, 'LightGray', 0xD3D3D3, 'DarkGray', 0xA9A9A9, 'Gold', 0xFFD700)
+	If IsInteger(Value) and Integer(Value) >= 0 and Integer(Value) <= 0xFFFFFF
+		Return Integer(Value)
+	If Value is String and ColorTable.Has(Value)
+		Return ColorTable[Value]
+	Return ColorTable[Default]
+}
+
 ; Colors are 0xRRGGBB numbers (hex or decimal) or names from ColorTable; anything else uses the default color.
 ; The border is three rings: outer, inner, outer. 2 * BorderSizeOut + BorderSizeIn must not exceed 10 pixels,
 ; which keeps it inside the resize hit zone.
 DrawCropPreviewBorder(DC, Width, Height, BorderColorOut := 'Black', BorderColorIn := 'White', BorderSizeOut := 3, BorderSizeIn := 3)
 {
-	Static ColorTable := Map('Black', 0x000000, 'White', 0xFFFFFF, 'Red', 0xFF0000, 'Lime', 0x00FF00, 'Green', 0x008000
-			, 'Blue', 0x0000FF, 'Yellow', 0xFFFF00, 'Cyan', 0x00FFFF, 'Aqua', 0x00FFFF, 'Magenta', 0xFF00FF
-			, 'Fuchsia', 0xFF00FF, 'Orange', 0xFFA500, 'Purple', 0x800080, 'Pink', 0xFFC0CB, 'Brown', 0xA52A2A
-			, 'Maroon', 0x800000, 'Navy', 0x000080, 'Olive', 0x808000, 'Teal', 0x008080, 'Silver', 0xC0C0C0
-			, 'Gray', 0x808080, 'Grey', 0x808080, 'LightGray', 0xD3D3D3, 'DarkGray', 0xA9A9A9, 'Gold', 0xFFD700)
 	If !IsInteger(BorderSizeOut) or !IsInteger(BorderSizeIn) or BorderSizeOut < 0 or BorderSizeIn < 0
 		or 2 * BorderSizeOut + BorderSizeIn > 10
 		Throw ValueError('Crop border sizes must be whole numbers where 2 * BorderSizeOut + BorderSizeIn is at most 10.')
@@ -1815,12 +1898,7 @@ DrawCropPreviewBorder(DC, Width, Height, BorderColorOut := 'Black', BorderColorI
 
 	ResolveColor(Value, Default)
 	{
-		If IsInteger(Value) and Integer(Value) >= 0 and Integer(Value) <= 0xFFFFFF
-			RGB := Integer(Value)
-		Else If Value is String and ColorTable.Has(Value)
-			RGB := ColorTable[Value]
-		Else
-			RGB := ColorTable[Default]
+		RGB := ResolveImageColor(Value, Default)
 		; GDI expects 0xBBGGRR.
 		Return (RGB & 0xFF) << 16 | RGB & 0xFF00 | RGB >> 16
 	}
@@ -1870,11 +1948,46 @@ WM_MOUSEMOVE(wParam, lParam, msg, hwnd)
 }
 
 OnMessage(0x201, WM_LBUTTONDOWN)
+OnMessage(0x203, WM_LBUTTONDOWN) ; WM_LBUTTONDBLCLK
+OnMessage(0xA3, WM_LBUTTONDOWN) ; WM_NCLBUTTONDBLCLK from caption dragging
 WM_LBUTTONDOWN(wParam, lParam, msg, hwnd)
 {
-	If guiSnips.Has(hwnd)
-		guiSnips[hwnd].Auto_Position := false
-	Else If WinGetTitle('ahk_id ' hwnd) != 'SnipperSelect' or !GuiFromHwnd(hwnd).AdvanceSelectMode
+	Static LastClick := 0
+	SnipHwnd := DllCall('GetAncestor', 'ptr', hwnd, 'uint', 2, 'ptr')
+	If guiSnips.Has(SnipHwnd)
+	{
+		If CropSelecting
+		{
+			LastClick := 0
+			Return 0
+		}
+		Point := Buffer(8)
+		NumPut('int', (lParam & 0xFFFF) << 48 >> 48, 'int', (lParam >> 16 & 0xFFFF) << 48 >> 48, Point)
+		If msg != 0xA3 and !DllCall('ClientToScreen', 'ptr', hwnd, 'ptr', Point)
+			Throw Error('Could not locate the snip click.')
+		X := NumGet(Point, 0, 'int'), Y := NumGet(Point, 4, 'int')
+		Time := DllCall('GetTickCount64', 'uint64')
+		WinGetPos(&WindowX, &WindowY, , , 'ahk_id ' SnipHwnd)
+		If LastClick and LastClick.Hwnd = SnipHwnd
+			and Time - LastClick.Time <= DllCall('GetDoubleClickTime', 'uint')
+			and Abs(X - LastClick.X) <= SysGet(36) / 2 and Abs(Y - LastClick.Y) <= SysGet(37) / 2
+			and WindowX = LastClick.WindowX and WindowY = LastClick.WindowY
+		{
+			guiSnips[SnipHwnd].Auto_Position := LastClick.Auto_Position
+			LastClick := 0
+			ToggleSnipThumbnail(SnipHwnd)
+			Return 0
+		}
+		LastClick := { Hwnd: SnipHwnd, X: X, Y: Y, Time: Time, WindowX: WindowX, WindowY: WindowY
+			, Auto_Position: guiSnips[SnipHwnd].Auto_Position }
+		guiSnips[SnipHwnd].Auto_Position := false
+		PostMessage(0xA1, 2, , SnipHwnd)
+		Return 0
+	}
+	LastClick := 0
+	If msg != 0x201
+		Return
+	If WinGetTitle('ahk_id ' hwnd) != 'SnipperSelect' or !GuiFromHwnd(hwnd).AdvanceSelectMode
 		Return
 	PostMessage(0xA1, 2, , hwnd)
 }
@@ -1906,13 +2019,16 @@ SnipArea(Area, SetClipboard := false, CreateWindow := true, &ObjMap?, BorderColo
 			guiObj := Gui('-Caption +AlwaysOnTop +OwnDialogs -DPIScale +E0x80000 +E0x02000000', 'SnipperWindow')
 			If Settings_ToolWindow
 				guiObj.Opt('+ToolWindow')
-			ObjMap[guiObj.hwnd] := { GuiObj: guiObj, Area: Area, Auto_Position: false }
+			ObjMap[guiObj.hwnd] := { GuiObj: guiObj, Area: Area, Auto_Position: false, Thumbnail: false }
 			guiObj.MarginX := 0, guiObj.MarginY := 0
 			hBitmap := GDIp.CreateHBITMAPFromBitmap(pBitmap)
-			guiObj.Pic := guiObj.Add('Picture', 'x3 y3', 'HBITMAP:' hBitmap)
+			If !hBitmap
+				Throw Error('Could not create the snip bitmap.')
+			guiObj.Pic := guiObj.Add('Picture', 'x3 y3', 'HBITMAP:*' hBitmap)
 			guiObj.Border1 := guiObj.Add('Text', 'x2 y2 w' Area.W + 2 ' h' Area.H + 2 ' Background' BorderColorOut)
 			guiObj.Border2 := guiObj.Add('Text', 'x1 y1 w' Area.W + 4 ' h' Area.H + 4 ' Background' BorderColorIn)
 			guiObj.Border3 := guiObj.Add('Text', 'x0 y0 w' Area.W + 6 ' h' Area.H + 6 ' Background' BorderColorOut)
+			guiObj.BorderColorOut := BorderColorOut
 			; New snips are always shown and activated, even if existing snips are hidden.
 			guiObj.Show('x' Area.X - 3 ' y' Area.Y - 3)
 			KeepGDIp := true
@@ -1935,9 +2051,184 @@ SnipArea(Area, SetClipboard := false, CreateWindow := true, &ObjMap?, BorderColo
 	}
 }
 ;}
+;{ Thumbnail display
+ToggleSnipThumbnail(Hwnd)
+{
+	SetSnipThumbnail(Hwnd, !guiSnips[Hwnd].Thumbnail)
+	If guiSnips[Hwnd].Auto_Position
+		RepositionFlaggedSnips(Hwnd)
+}
+
+SetSnipThumbnail(Hwnd, Thumbnail)
+{
+	If CropSelecting
+		Throw Error('Finish or cancel cropping before changing thumbnails.')
+	If !guiSnips.Has(Hwnd)
+		Throw Error('The selected snip is no longer available.')
+	guiSnip := guiSnips[Hwnd], guiObj := guiSnip.GuiObj
+	If guiSnip.Thumbnail = Thumbnail
+		Return
+	If Thumbnail and !guiObj.HasOwnProp('ThumbPic')
+	{
+		If !IsInteger(ThumbWidth) or !IsInteger(ThumbHeight) or ThumbWidth < 1 or ThumbHeight < 1
+			Throw ValueError('ThumbWidth and ThumbHeight must be positive integers.')
+		If !IsInteger(ThumbArrowSize) or ThumbArrowSize < 0
+			Throw ValueError('ThumbArrowSize must be a nonnegative integer.')
+		If ThumbArrowSize and (!IsNumber(ThumbArrowBold) or ThumbArrowBold <= 0
+			or ThumbArrowSize <= 3 * ThumbArrowBold + 2 or 2 * ThumbArrowSize > Min(ThumbWidth, ThumbHeight))
+			Throw ValueError('Thumbnail arrows require positive ThumbArrowBold, ThumbArrowSize > 3 * ThumbArrowBold + 2, and 2 * ThumbArrowSize within both thumbnail dimensions.')
+		Source := 0, Image := 0, Graphics := 0, Bitmap := 0, Pens := []
+		GDIp.Startup()
+		Try
+		{
+			SourceBitmap := SendMessage(0x173, 0, 0, guiObj.Pic)
+			If !SourceBitmap or !(Source := GDIp.CreateBitmapFromHBITMAP(SourceBitmap))
+				Throw Error('Could not access the original snip image for its thumbnail.')
+			Image := GDIp.CreateBitmap(ThumbWidth, ThumbHeight)
+			If !Image
+				Throw Error('Could not create the thumbnail image.')
+			Graphics := GDIp.GraphicsFromImage(Image)
+			If !Graphics
+				Throw Error('Could not create the thumbnail graphics context.')
+			If GDIp.SetInterpolationMode(Graphics, 7)
+				Throw Error('Could not set thumbnail interpolation.')
+			Scale := Max(ThumbWidth / guiSnip.Area.W, ThumbHeight / guiSnip.Area.H)
+			SourceW := ThumbWidth / Scale, SourceH := ThumbHeight / Scale
+			SourceX := (guiSnip.Area.W - SourceW) / 2, SourceY := (guiSnip.Area.H - SourceH) / 2
+			If GDIp.DrawImageRectRect(Graphics, Source, 0, 0, ThumbWidth, ThumbHeight, SourceX, SourceY, SourceW, SourceH)
+				Throw Error('Could not render the thumbnail image.')
+			If ThumbArrowSize
+			{
+				If GDIp.SetSmoothingMode(Graphics, 4)
+					Throw Error('Could not configure thumbnail arrow rendering.')
+				For Layer in [[ThumbArrowColorOut, 'Black', 3 * ThumbArrowBold], [ThumbArrowColorIn, 'White', ThumbArrowBold]]
+				{
+					Pen := GDIp.CreatePen(0xFF000000 | ResolveImageColor(Layer[1], Layer[2]), Layer[3])
+					If !Pen
+						Throw Error('Could not create the thumbnail arrow pen.')
+					Pens.Push(Pen)
+					If GDIp.SetPenStartCap(Pen, 2) or GDIp.SetPenEndCap(Pen, 2) or GDIp.SetPenLineJoin(Pen, 2)
+						Throw Error('Could not configure the thumbnail arrow pen.')
+				}
+				; Half-pixel outer bounds keep whole-pixel layer widths crisp without clipping.
+				Inset := 3 * ThumbArrowBold / 2 + 0.5, Length := ThumbArrowSize - 3 * ThumbArrowBold - 1
+				Points := Buffer(24)
+				For Corner in [[0, 0, 1, 1], [ThumbWidth - 1, 0, -1, 1]
+					, [0, ThumbHeight - 1, 1, -1], [ThumbWidth - 1, ThumbHeight - 1, -1, -1]]
+				{
+					TipX := Corner[1] + Corner[3] * Inset, TipY := Corner[2] + Corner[4] * Inset
+					TailX := TipX + Corner[3] * Length, TailY := TipY + Corner[4] * Length
+					NumPut('float', TailX, 'float', TipY, 'float', TipX, 'float', TipY
+						, 'float', TipX, 'float', TailY, Points)
+					; A 3 * Bold outline under a Bold center gives Out/In/Out bands of equal thickness.
+					For Pen in Pens
+						If GDIp.DrawLine(Graphics, Pen, TailX, TailY, TipX, TipY)
+							or GDIp.DrawLines(Graphics, Pen, Points, 3)
+							Throw Error('Could not draw the thumbnail arrows.')
+				}
+			}
+			Bitmap := GDIp.CreateHBITMAPFromBitmap(Image)
+			If !Bitmap
+				Throw Error('Could not create the thumbnail bitmap.')
+			ThumbPic := guiObj.Add('Picture', 'x3 y3 w' ThumbWidth ' h' ThumbHeight ' Hidden', 'HBITMAP:*' Bitmap)
+			If !DllCall('SetWindowPos', 'ptr', ThumbPic.Hwnd, 'ptr', 0
+				, 'int', 0, 'int', 0, 'int', 0, 'int', 0, 'uint', 0x13)
+				Throw Error('Could not position the thumbnail image.')
+			guiObj.ThumbPic := ThumbPic
+		}
+		Finally
+		{
+			For Pen in Pens
+				GDIp.DeletePen(Pen)
+			If Bitmap
+				GDIp.DeleteObject(Bitmap)
+			If Graphics
+				GDIp.DeleteGraphics(Graphics)
+			If Image
+				GDIp.DisposeImage(Image)
+			If Source
+				GDIp.DisposeImage(Source)
+			GDIp.Shutdown()
+		}
+	}
+
+	guiObj.GetPos(&X, &Y, &W, &H)
+	CenterX := X + W // 2, CenterY := Y + H // 2
+	If Thumbnail
+		NewW := ThumbWidth, NewH := ThumbHeight
+	Else
+		NewW := guiSnip.Area.W, NewH := guiSnip.Area.H
+	Point := (CenterY & 0xFFFFFFFF) << 32 | (CenterX & 0xFFFFFFFF)
+	Reposition := !Thumbnail and !DllCall('MonitorFromPoint', 'int64', Point, 'uint', 0, 'ptr')
+	If Thumbnail
+	{
+		Width := NewW + 6, Height := NewH + 6
+		Left := CenterX - Width // 2, Top := CenterY - Height // 2
+		Uncovered := [{ L: Left, T: Top, R: Left + Width, B: Top + Height }]
+		; Subtract monitor rectangles so thumbnails spanning screens stay in place when fully visible.
+		Loop MonitorGetCount()
+		{
+			MonitorGet(A_Index, &MonitorLeft, &MonitorTop, &MonitorRight, &MonitorBottom)
+			Remaining := []
+			For Rect in Uncovered
+			{
+				L := Max(Rect.L, MonitorLeft), T := Max(Rect.T, MonitorTop)
+				R := Min(Rect.R, MonitorRight), B := Min(Rect.B, MonitorBottom)
+				If L >= R or T >= B
+					Remaining.Push(Rect)
+				Else
+				{
+					If Rect.T < T
+						Remaining.Push({ L: Rect.L, T: Rect.T, R: Rect.R, B: T })
+					If B < Rect.B
+						Remaining.Push({ L: Rect.L, T: B, R: Rect.R, B: Rect.B })
+					If Rect.L < L
+						Remaining.Push({ L: Rect.L, T: T, R: L, B: B })
+					If R < Rect.R
+						Remaining.Push({ L: R, T: T, R: Rect.R, B: B })
+				}
+			}
+			Uncovered := Remaining
+			If !Uncovered.Length
+				Break
+		}
+		Reposition := Uncovered.Length > 0
+	}
+	If Reposition
+	{
+		Monitor := DllCall('MonitorFromPoint', 'int64', Point, 'uint', 2, 'ptr')
+		Info := Buffer(40, 0), NumPut('uint', Info.Size, Info)
+		If !Monitor or !DllCall('GetMonitorInfoW', 'ptr', Monitor, 'ptr', Info)
+			Throw Error('Could not determine the screen for the snip.')
+		Bounds := PositionBounds(NumGet(Info, 4, 'int'), NumGet(Info, 8, 'int')
+			, NumGet(Info, 12, 'int'), NumGet(Info, 16, 'int'))
+		Left := Bounds.L, Top := Bounds.T, Right := Bounds.R, Bottom := Bounds.B
+		If Thumbnail
+		{
+			CenterX := Right - Left >= Width ? MinMax(CenterX, Left + Width // 2, Right - (Width - Width // 2))
+				: Left + (Right - Left) // 2
+			CenterY := Bottom - Top >= Height ? MinMax(CenterY, Top + Height // 2, Bottom - (Height - Height // 2))
+				: Top + (Bottom - Top) // 2
+		}
+		Else
+		{
+			CenterX := MinMax(CenterX, Left, Right - 1)
+			CenterY := MinMax(CenterY, Top, Bottom - 1)
+		}
+	}
+	guiObj.Pic.Visible := !Thumbnail
+	guiObj.ThumbPic.Visible := Thumbnail
+	guiObj.Border1.Move(2, 2, NewW + 2, NewH + 2)
+	guiObj.Border2.Move(1, 1, NewW + 4, NewH + 4)
+	guiObj.Border3.Move(0, 0, NewW + 6, NewH + 6)
+	guiObj.Move(CenterX - (NewW + 6) // 2, CenterY - (NewH + 6) // 2, NewW + 6, NewH + 6)
+	guiSnip.Thumbnail := Thumbnail
+}
+;}
 ;{ SnipWinBorderColor
 SnipWinBorderColor(guiObj, BorderColorOut := 'Blue', BorderColorIn := 'White')
 {
+	guiObj.BorderColorOut := BorderColorOut
 	guiObj.Border1.Opt('Background' BorderColorOut), guiObj.Border1.Redraw()
 	guiObj.Border2.Opt('Background' BorderColorIn), guiObj.Border2.Redraw()
 	guiObj.Border3.Opt('Background' BorderColorOut), guiObj.Border3.Redraw()
@@ -1954,6 +2245,8 @@ CropSnip(Hwnd)
 	{
 		If !guiSnips.Has(Hwnd)
 			Throw Error('The selected snip is no longer available.')
+		If guiSnips[Hwnd].Thumbnail
+			Throw Error('Restore the snip before cropping it.')
 		If guiSnips[Hwnd].Area.W < MinResizeWidth or guiSnips[Hwnd].Area.H < MinResizeHeight
 		{
 			MsgBox('Crop requires a snip of at least ' MinResizeWidth ' pixels wide by ' MinResizeHeight ' pixels high.', 'Crop', 0x40000)
@@ -1997,7 +2290,55 @@ CropSnip(Hwnd)
 ; Returns an owned GDI+ bitmap; the caller must dispose it before shutting down GDI+.
 GetSnipBitmap(Hwnd, Borders := false)
 {
-	If Borders
+	If Borders and guiSnips[Hwnd].Thumbnail
+	{
+		guiSnip := guiSnips[Hwnd], W := guiSnip.Area.W, H := guiSnip.Area.H
+		SourceDC := 0, DestDC := 0, Bitmap := 0, OldSource := 0, OldDest := 0
+		Try
+		{
+			SourceBitmap := SendMessage(0x173, 0, 0, guiSnip.GuiObj.Pic)
+			SourceDC := GDIp.CreateCompatibleDC(), DestDC := GDIp.CreateCompatibleDC()
+			If !SourceBitmap or !SourceDC or !DestDC
+				Throw Error('Could not access the original snip for bordered output.')
+			Bitmap := GDIp.CreateDIBSection(W + 6, H + 6, DestDC, 24)
+			If !Bitmap
+				Throw Error('Could not create the bordered snip image.')
+			OldSource := GDIp.SelectObject(SourceDC, SourceBitmap), OldDest := GDIp.SelectObject(DestDC, Bitmap)
+			If !OldSource or !OldDest or OldSource = -1 or OldDest = -1
+				Throw Error('Could not select the bordered snip image.')
+			If !GDIp.BitBlt(DestDC, 3, 3, W, H, SourceDC, 0, 0)
+				Throw Error('Could not copy the original snip image.')
+			Brush := GDIp.GetStockObject(18), Rect := Buffer(16)
+			If !Brush
+				Throw Error('Could not obtain the snip border brush.')
+			Loop 3
+			{
+				Inset := A_Index - 1
+				Color := Inset = 1 ? 0xFFFFFF : (guiSnip.GuiObj.BorderColorOut = 'Green' ? 0x008000 : 0xFF0000)
+				If GDIp.SetDCBrushColor(DestDC, Color) = 0xFFFFFFFF
+					Throw Error('Could not set the snip border color.')
+				NumPut('int', Inset, 'int', Inset, 'int', W + 6 - Inset, 'int', H + 6 - Inset, Rect)
+				If !GDIp.FrameRect(DestDC, Rect, Brush)
+					Throw Error('Could not draw the snip border.')
+			}
+			GDIp.SelectObject(DestDC, OldDest), OldDest := 0
+			pBitmap := GDIp.CreateBitmapFromHBITMAP(Bitmap)
+		}
+		Finally
+		{
+			If OldSource and OldSource != -1
+				GDIp.SelectObject(SourceDC, OldSource)
+			If OldDest and OldDest != -1
+				GDIp.SelectObject(DestDC, OldDest)
+			If Bitmap
+				GDIp.DeleteObject(Bitmap)
+			If SourceDC
+				GDIp.DeleteDC(SourceDC)
+			If DestDC
+				GDIp.DeleteDC(DestDC)
+		}
+	}
+	Else If Borders
 	{
 		If InStr(A_OSVersion, '6.1') ; win 7
 		{
@@ -2158,6 +2499,93 @@ Class GDIp
 	{
 		If (this.HasProp("Token"))
 			DllCall("Gdiplus\GdiplusShutdown", "UPtr", this.DeleteProp("Token"))
+	}
+	;}
+	;{ CreateBitmap
+	Static CreateBitmap(Width, Height)
+	{
+		Status := DllCall('gdiplus\GdipCreateBitmapFromScan0', 'int', Width, 'int', Height
+			, 'int', 0, 'int', 0x26200A, 'ptr', 0, 'ptr*', &Image := 0)
+		Return Status ? 0 : Image
+	}
+	;}
+	;{ GraphicsFromImage
+	Static GraphicsFromImage(Image)
+	{
+		Status := DllCall('gdiplus\GdipGetImageGraphicsContext', 'ptr', Image, 'ptr*', &Graphics := 0)
+		Return Status ? 0 : Graphics
+	}
+	;}
+	;{ SetInterpolationMode
+	Static SetInterpolationMode(Graphics, Mode)
+	{
+		Return DllCall('gdiplus\GdipSetInterpolationMode', 'ptr', Graphics, 'int', Mode)
+	}
+	;}
+	;{ SetSmoothingMode
+	Static SetSmoothingMode(Graphics, Mode)
+	{
+		Return DllCall('gdiplus\GdipSetSmoothingMode', 'ptr', Graphics, 'int', Mode)
+	}
+	;}
+	;{ CreatePen
+	Static CreatePen(Color, Width)
+	{
+		Status := DllCall('gdiplus\GdipCreatePen1', 'uint', Color, 'float', Width
+			, 'int', 2, 'ptr*', &Pen := 0)
+		Return Status ? 0 : Pen
+	}
+	;}
+	;{ SetPenStartCap
+	Static SetPenStartCap(Pen, Cap)
+	{
+		Return DllCall('gdiplus\GdipSetPenStartCap', 'ptr', Pen, 'int', Cap)
+	}
+	;}
+	;{ SetPenEndCap
+	Static SetPenEndCap(Pen, Cap)
+	{
+		Return DllCall('gdiplus\GdipSetPenEndCap', 'ptr', Pen, 'int', Cap)
+	}
+	;}
+	;{ SetPenLineJoin
+	Static SetPenLineJoin(Pen, Join)
+	{
+		Return DllCall('gdiplus\GdipSetPenLineJoin', 'ptr', Pen, 'int', Join)
+	}
+	;}
+	;{ DrawLine
+	Static DrawLine(Graphics, Pen, X1, Y1, X2, Y2)
+	{
+		Return DllCall('gdiplus\GdipDrawLine', 'ptr', Graphics, 'ptr', Pen
+			, 'float', X1, 'float', Y1, 'float', X2, 'float', Y2)
+	}
+	;}
+	;{ DrawLines
+	Static DrawLines(Graphics, Pen, Points, Count)
+	{
+		Return DllCall('gdiplus\GdipDrawLines', 'ptr', Graphics, 'ptr', Pen, 'ptr', Points, 'int', Count)
+	}
+	;}
+	;{ DeletePen
+	Static DeletePen(Pen)
+	{
+		Return DllCall('gdiplus\GdipDeletePen', 'ptr', Pen)
+	}
+	;}
+	;{ DrawImageRectRect
+	Static DrawImageRectRect(Graphics, Image, X, Y, W, H, SourceX, SourceY, SourceW, SourceH)
+	{
+		Return DllCall('gdiplus\GdipDrawImageRectRect', 'ptr', Graphics, 'ptr', Image
+			, 'float', X, 'float', Y, 'float', W, 'float', H
+			, 'float', SourceX, 'float', SourceY, 'float', SourceW, 'float', SourceH
+			, 'int', 2, 'ptr', 0, 'ptr', 0, 'ptr', 0)
+	}
+	;}
+	;{ DeleteGraphics
+	Static DeleteGraphics(Graphics)
+	{
+		Return DllCall('gdiplus\GdipDeleteGraphics', 'ptr', Graphics)
 	}
 	;}
 	;{ BitmapFromHWND
